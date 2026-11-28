@@ -3,7 +3,7 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "7Semi BNO055 9-DOF breakout (ES-12149) 27x21mm, plugged into 1x6 + 1x4 2.54mm female headers. Geometry from 7Semi DXF 10199.dxf. Pins: 1 VIN 2 3V3 3 GND 4 SDA 5 SCL 6 RST 7 ADD 8 INT 9 PS0 10 PS1. NPTH for M2.5 standoffs.")
+	(descr "7Semi BNO055 9-DOF breakout (ES-12149) 27x21mm, plugged into 1x6 + 1x4 2.54mm female headers. Geometry from 7Semi DXF 10199.dxf. Pins: 1 VIN 2 3V3 3 GND 4 SDA 5 SCL 6 RST 7 ADD 8 INT 9 PS0 10 PS1. Held by its two header rows.")
 	(tags "BNO055 IMU 7Semi module breakout")
 	(property "Reference" "REF**"
 		(at 0 -12 0)
@@ -82,34 +82,6 @@
 		(fill no)
 		(layer "F.Fab")
 		(uuid "c15330e9-9d69-437d-b3ba-9f3c0185218f")
-	)
-	(pad "" np_thru_hole circle
-		(at -10.5 -7.5)
-		(size 2.7 2.7)
-		(drill 2.7)
-		(layers "*.Cu" "*.Mask")
-		(uuid "5b47c854-1e8b-4000-a26e-6ccd2aab1eee")
-	)
-	(pad "" np_thru_hole circle
-		(at -10.5 7.5)
-		(size 2.7 2.7)
-		(drill 2.7)
-		(layers "*.Cu" "*.Mask")
-		(uuid "138b4fa8-e96e-4221-8068-141b5d0c0f5a")
-	)
-	(pad "" np_thru_hole circle
-		(at 10.5 -7.5)
-		(size 2.7 2.7)
-		(drill 2.7)
-		(layers "*.Cu" "*.Mask")
-		(uuid "b55e73eb-3887-41e2-b72e-103c6be29cee")
-	)
-	(pad "" np_thru_hole circle
-		(at 10.5 7.5)
-		(size 2.7 2.7)
-		(drill 2.7)
-		(layers "*.Cu" "*.Mask")
-		(uuid "83bc3d1f-0ec2-4fd6-8694-1e0a542309c6")
 	)
 	(pad "1" thru_hole rect
 		(at -6.388 8.3)

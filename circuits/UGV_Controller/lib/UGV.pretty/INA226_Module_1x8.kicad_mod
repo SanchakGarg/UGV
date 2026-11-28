@@ -3,7 +3,7 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "INA226 current/power monitor module on a 1x8 2.54mm female header: 1 VCC 2 GND 3 SCL 4 SDA 5 ALE 6 VBS 7 IN- 8 IN+. Module body (~30x25mm) is an ASSUMPTION - verify against the real module.")
+	(descr "INA226 current/power monitor module on a 1x8 2.54mm female header: 1 VCC 2 GND 3 SCL 4 SDA 5 ALE 6 VBS 7 IN- 8 IN+. Module body (~26x23mm) is an ASSUMPTION - verify against the real module.")
 	(tags "INA226 current monitor module")
 	(property "Reference" "REF**"
 		(at 0 -11 0)
@@ -62,8 +62,8 @@
 		(uuid "ce563527-9863-44bc-9b26-c3bede884e50")
 	)
 	(fp_rect
-		(start -15.25 -23.25)
-		(end 15.25 2.25)
+		(start -13.25 -21.25)
+		(end 13.25 2.25)
 		(stroke
 			(width 0.05)
 			(type default)
@@ -73,8 +73,8 @@
 		(uuid "1e212d5c-401c-499b-b148-f3819542ee73")
 	)
 	(fp_rect
-		(start -15 -23)
-		(end 15 2)
+		(start -13 -21)
+		(end 13 2)
 		(stroke
 			(width 0.1)
 			(type default)
