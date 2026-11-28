@@ -21,8 +21,8 @@ It's a KiCad 10 project made for in-house laser etching: copper on the back only
 - **Gerbers:** [`UGV_Controller_gerbers.zip`](circuits/UGV_Controller/UGV_Controller_gerbers.zip)
 
 **Board**
-- 110 x 95 mm, single-sided (B.Cu).
-- 4 x M3 holes 3.5 mm in from the corners. Only GND copper is within 3.5 mm of a hole, so a nut or metal standoff can't short anything.
+- 110 x 95 mm with 6 mm rounded corners, single-sided (B.Cu).
+- 4 x M3 holes 4.5 mm in from both edges. No non-GND copper comes within 4.5 mm of a hole, so a nut or metal standoff can't short anything.
 - Tracks: 1.0 mm for signals, 1.5-2.0 mm for power. Every bend is 45 degrees. GND pour on the copper side.
 - **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
 - **3 wire links:** the only places where a crossing couldn't be avoided. They're marked W1-W3 on the silkscreen.
@@ -34,7 +34,7 @@ It's a KiCad 10 project made for in-house laser etching: copper on the back only
 | U1 | ESP32-S3-DevKitC-1-N8R2 | On 2 x 1x22 female headers. USB ports at the top edge, antenna over a copper-free zone |
 | J1-J4 | JST-XH 6P, one per corner | One BTS7960 / IBT-2 each, all four with the same pinout |
 | U2 | 7Semi BNO055 (ES-12149) | On 1x6 + 1x4 female headers, on its own I2C bus |
-| U3 | INA226 module | On a 1x8 female header. About 26 x 23 mm is kept free for the module |
+| U3 | INA226 module | On a 1x8 female header. About 26 x 23 mm is kept free for the module (shown as a placeholder in the renders) |
 | J6 | JST-XH 10P expansion | I2C, CAN TX/RX, USB D+/D-, 5V, 3V3, GND |
 | J5 | 2P 5.08 mm screw terminal | 5 V in |
 | D1 | 1N5819 | Feeds the DevKit's 5V pin, so plugging in its USB doesn't back-power the board |
@@ -112,7 +112,7 @@ layer, so keep it if you remake the board.
 - **R3 sits under the DevKit** (it stands on 8.5 mm sockets). R10 and C6 sit under the edge of the BNO055. Solder
   them before the sockets go on.
 - **Check the fit before etching.** Print the silkscreen at 1:1 and lay the BNO055, the INA226 and the DevKit on it
-  to check the pin rows. The INA226 outline is an estimate.
+  to check the pin rows. The INA226 outline and its 3D model are placeholders (26 x 23 mm), so measure your module.
 - **Calibrate the current sense in firmware:** amps per ADC volt depends on the IBT-2's IS resistor and the
   10k / 15k divider.
 
