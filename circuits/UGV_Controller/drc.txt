@@ -1,0 +1,26 @@
+** Drc report for UGV_Controller.kicad_pcb **
+** Created on 2026-11-28T20:30:22 **
+** Report includes: Errors, Warnings **
+
+** Found 0 DRC violations **
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Courtyards overlap
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Silkscreen clearance
+    - Silkscreen clipped by solder mask
+    - Silkscreen clipped by board edge
+    - Text height out of range
+    - Text thickness out of range
+    - Isolated copper fill
+    - PTH inside courtyard
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **
