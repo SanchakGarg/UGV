@@ -4,13 +4,13 @@ Unmanned ground vehicle: electronics and design files.
 
 ## Circuit
 
-There are two versions of the controller. They share the same 125 x 70 mm single-sided board, motor connectors, IMU,
-INA226 cable and expansion port; only the ESP32-S3 board they carry is different.
+There are two versions of the controller. Both are single-sided boards with the same motor connectors, IMU, INA226
+cable and expansion port; they differ in the ESP32-S3 board they carry and in size.
 
-| Folder | ESP32-S3 board | Wire links |
-|---|---|---|
-| [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 1 |
-| [`circuits/UGV_Controller_DevKitC`](circuits/UGV_Controller_DevKitC) | Espressif **ESP32-S3-DevKitC-1-N8R2** | 2 |
+| Folder | ESP32-S3 board | Size | Wire links |
+|---|---|---|---|
+| [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 100 x 70 mm | 1 |
+| [`circuits/UGV_Controller_DevKitC`](circuits/UGV_Controller_DevKitC) | Espressif **ESP32-S3-DevKitC-1-N8R2** | 125 x 70 mm | 2 |
 
 ### UGV Controller, Glyph S3 (`circuits/UGV_Controller_Glyph`)
 
@@ -25,8 +25,10 @@ INA226 cable and expansion port; only the ESP32-S3 board they carry is different
 - **Gerbers:** [`UGV_Controller_Glyph_gerbers.zip`](circuits/UGV_Controller_Glyph/UGV_Controller_Glyph_gerbers.zip)
 
 **Board**
-- Same outline, holes, motor connectors and 5V / EN / GND bus as the DevKitC version.
-- The Glyph sits on 1x16 + 1x12 female headers with its USB-C at the left edge.
+- 100 x 70 mm with 6 mm rounded corners and M3 holes 4.5 mm in. Same motor connectors and 5V / EN / GND bus as the
+  DevKitC version.
+- The Glyph sits on 1x16 + 1x12 female headers, flush with the left edge, so its USB-C port is right at the board
+  edge.
 - **Nothing under the IMU:** no tracks, pour or parts. No GND pour under the Glyph's antenna end.
 - **1 wire link:** W1 takes 5V from the top-edge lane down to the expansion connector.
 - **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
@@ -44,14 +46,14 @@ INA226 cable and expansion port; only the ESP32-S3 board they carry is different
 
 | Motor | LPWM | RPWM | IS (ADC1) |
 |---|---|---|---|
-| M1 (J1, top-left) | GPIO10 | GPIO9 | GPIO8 |
+| M1 (J1, top-left) | GPIO10 | GPIO9 | GPIO7 |
 | M2 (J2, top-right) | GPIO4 | GPIO2 | GPIO1 |
 | M3 (J3, bottom-left) | GPIO13 | GPIO15 | GPIO6 |
 | M4 (J4, bottom-right) | GPIO43 | GPIO44 | GPIO5 |
 
 | GPIO | Function | GPIO | Function |
 |---|---|---|---|
-| 7 | MOTOR_EN (all four) | 17 / 18 | CAN TX / RX |
+| 8 | MOTOR_EN (all four) | 17 / 18 | CAN TX / RX |
 | 14 / 16 | I2C SDA / SCL (BNO055, INA226, J6) | 35 | J6 spare |
 | 36 | INA226 ALERT | 37 | BNO055 RST |
 
