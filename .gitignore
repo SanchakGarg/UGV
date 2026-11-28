@@ -23,3 +23,7 @@ _autosave-*
 .DS_Store
 .vscode/
 .idea/
+
+# KiCad MCP backups
+.mcp-backups/
+**/.mcp-backups/
