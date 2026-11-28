@@ -1,0 +1,24 @@
+# routing / build scripts and their intermediates stay local
+circuits/**/scripts/
+**/routes*.json
+**/pads.json
+__pycache__/
+*.pyc
+
+# KiCad local state, caches, backups and locks
+*.kicad_prl
+fp-info-cache
+*-backups/
+*.lck
+~*.lck
+_autosave-*
+*.bak
+*-bak
+*.kicad_sch-bak
+*.kicad_pcb-bak
+*.before-*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
