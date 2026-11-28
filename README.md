@@ -29,7 +29,8 @@ cable and expansion port; they differ in the ESP32-S3 board they carry and in si
   DevKitC version.
 - The Glyph sits on 1x16 + 1x12 female headers, flush with the left edge, so its USB-C port is right at the board
   edge.
-- **Nothing under the IMU:** no tracks, pour or parts. No GND pour under the Glyph's antenna end.
+- **Under the IMU:** no tracks and no parts, only the GND pour. The pour also runs under the Glyph's antenna, so the
+  copper side has no bare islands.
 - **1 wire link:** W1 takes 5V from the top-edge lane down to the expansion connector.
 - **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
 
@@ -99,10 +100,10 @@ It's a KiCad 10 project made for in-house laser etching: copper on the back only
 - 4 x M3 holes 4.5 mm in from both edges. No non-GND copper comes within 4 mm of a hole, so a nut or metal standoff
   can't short anything.
 - Tracks: 1.0 mm for signals, 1.5-2.0 mm for power. Every bend is 45 degrees. GND pour on the copper side.
-- **Nothing under the IMU:** no tracks, no pour and no parts under the BNO055 module (its magnetometer stays away from
-  switching currents).
-- **Antenna:** the DevKit sits about 10 mm above the board on its sockets, so a few thin tracks run under its antenna.
-  Only the GND pour is kept out there, since a solid ground plane under a PCB antenna is what detunes it.
+- **Under the IMU:** no tracks and no parts under the BNO055 module (its magnetometer stays away from switching
+  currents), only the GND pour.
+- **Antenna:** the DevKit sits about 10 mm above the board on its sockets, so tracks and the GND pour run under its
+  antenna too (no bare islands).
 - **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
 - **2 wire links:** the only places where a crossing couldn't be avoided. They're marked W1 and W2 on the silkscreen.
 
