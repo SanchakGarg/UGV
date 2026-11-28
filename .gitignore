@@ -1,5 +1,6 @@
 # routing / build scripts and their intermediates stay local
 circuits/**/scripts/
+circuits/**/build/
 **/routes*.json
 **/pads.json
 __pycache__/
