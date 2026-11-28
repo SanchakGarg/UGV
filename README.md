@@ -4,21 +4,93 @@ Unmanned ground vehicle: electronics and design files.
 
 ## Circuit
 
-### UGV Controller (`circuits/UGV_Controller`)
+There are two versions of the controller. They share the same 125 x 70 mm single-sided board, motor connectors, IMU,
+INA226 cable and expansion port; only the ESP32-S3 board they carry is different.
+
+| Folder | ESP32-S3 board | Wire links |
+|---|---|---|
+| [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 1 |
+| [`circuits/UGV_Controller_DevKitC`](circuits/UGV_Controller_DevKitC) | Espressif **ESP32-S3-DevKitC-1-N8R2** | 2 |
+
+### UGV Controller, Glyph S3 (`circuits/UGV_Controller_Glyph`)
+
+![3D render](circuits/UGV_Controller_Glyph/docs/render_iso.png)
+
+| Component side | Copper side |
+|---|---|
+| ![Top](circuits/UGV_Controller_Glyph/docs/render_top.png) | ![Bottom](circuits/UGV_Controller_Glyph/docs/render_bottom.png) |
+
+- **Schematic:** [`docs/UGV_Controller_Glyph_schematic.pdf`](circuits/UGV_Controller_Glyph/docs/UGV_Controller_Glyph_schematic.pdf)
+- **3D model:** [`UGV_Controller_Glyph.step`](circuits/UGV_Controller_Glyph/UGV_Controller_Glyph.step)
+- **Gerbers:** [`UGV_Controller_Glyph_gerbers.zip`](circuits/UGV_Controller_Glyph/UGV_Controller_Glyph_gerbers.zip)
+
+**Board**
+- Same outline, holes, motor connectors and 5V / EN / GND bus as the DevKitC version.
+- The Glyph sits on 1x16 + 1x12 female headers with its USB-C at the left edge.
+- **Nothing under the IMU:** no tracks, pour or parts. No GND pour under the Glyph's antenna end.
+- **1 wire link:** W1 takes 5V from the top-edge lane down to the expansion connector.
+- **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
+
+**What's different from the DevKitC version**
+- **Every GPIO is used.** The Glyph brings out 20 GPIOs, and its ADC pins (needed for current sense) are all on the
+  12-pin side. All 20 are used.
+- **One I2C bus** (GPIO14 SDA, GPIO16 SCL) for the BNO055, the INA226 and the expansion port. The S3's I2C handles the
+  BNO055's clock stretching.
+- **No USB D+/D- on the expansion port:** the Glyph's only USB is its own USB-C. J6 is now 8-pin with a spare GPIO35.
+- **J7 is VCC GND SDA SCL ALE.** SDA and SCL are swapped against the INA226 module's header (VCC GND SCL SDA ALE), so
+  cross those two wires in the cable.
+- **Power LED on 5V** (R1 1k). C1 / C2 sit across the top-edge 5V and GND lanes.
+- **D1 feeds the Glyph's 5V (USB) pin,** so its USB-C can't back-power the board.
+
+| Motor | LPWM | RPWM | IS (ADC1) |
+|---|---|---|---|
+| M1 (J1, top-left) | GPIO10 | GPIO9 | GPIO8 |
+| M2 (J2, top-right) | GPIO4 | GPIO2 | GPIO1 |
+| M3 (J3, bottom-left) | GPIO13 | GPIO15 | GPIO6 |
+| M4 (J4, bottom-right) | GPIO43 | GPIO44 | GPIO5 |
+
+| GPIO | Function | GPIO | Function |
+|---|---|---|---|
+| 7 | MOTOR_EN (all four) | 17 / 18 | CAN TX / RX |
+| 14 / 16 | I2C SDA / SCL (BNO055, INA226, J6) | 35 | J6 spare |
+| 36 | INA226 ALERT | 37 | BNO055 RST |
+
+- **GPIO43 / 44 are UART0.** GPIO43 prints the boot log, so M4's LPWM toggles while the ESP32 boots. MOTOR_EN is held
+  low by R2 then, so the drivers stay off. Use the USB CDC serial, not UART0.
+- **Motor connectors J1-J4:** same pinout and cabling as the DevKitC version below.
+
+| J6 pin | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Signal | 5V | 3V3 | GND | SDA | SCL | CAN_TX | CAN_RX | GPIO35 |
+
+| J7 pin | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Signal | VCC (3V3) | GND | SDA | SCL | ALE (GPIO36) |
+
+**Building it**
+- Fit W1 first.
+- R2 sits under the Glyph, so solder it before the female headers go on.
+- **Glyph library:** the footprint (`UGV:Glyph_S3_GD004`) and symbol (`UGV:Glyph_S3`) are in the project library.
+  - **Footprint:** pad positions come from PCBcupid's GD004 footprint, with 2 mm pads for laser etching and no
+    mounting holes.
+  - **Pin names:** taken from PCBcupid's pinout.
+  - **3D model:** a placeholder built from stock KiCad parts, with a WROOM module standing in for the Glyph's MINI-1.
+
+### UGV Controller, DevKitC (`circuits/UGV_Controller_DevKitC`)
 
 A single-sided controller board built around an **ESP32-S3-DevKitC-1-N8R2**. It drives four **BTS7960 (IBT-2)**
 motor drivers, carries a **7Semi BNO055** IMU, takes an **INA226** power monitor on a cable, and has an expansion port.
 It's a KiCad 10 project made for in-house laser etching: copper on the back only, every part on the front.
 
-![3D render](circuits/UGV_Controller/docs/render_iso.png)
+![3D render](circuits/UGV_Controller_DevKitC/docs/render_iso.png)
 
 | Component side | Copper side |
 |---|---|
-| ![Top](circuits/UGV_Controller/docs/render_top.png) | ![Bottom](circuits/UGV_Controller/docs/render_bottom.png) |
+| ![Top](circuits/UGV_Controller_DevKitC/docs/render_top.png) | ![Bottom](circuits/UGV_Controller_DevKitC/docs/render_bottom.png) |
 
-- **Schematic:** [`docs/UGV_Controller_schematic.pdf`](circuits/UGV_Controller/docs/UGV_Controller_schematic.pdf)
-- **3D model:** [`UGV_Controller.step`](circuits/UGV_Controller/UGV_Controller.step)
-- **Gerbers:** [`UGV_Controller_gerbers.zip`](circuits/UGV_Controller/UGV_Controller_gerbers.zip)
+- **Schematic:** [`docs/UGV_Controller_schematic.pdf`](circuits/UGV_Controller_DevKitC/docs/UGV_Controller_schematic.pdf)
+- **3D model:** [`UGV_Controller.step`](circuits/UGV_Controller_DevKitC/UGV_Controller.step)
+- **Gerbers:** [`UGV_Controller_gerbers.zip`](circuits/UGV_Controller_DevKitC/UGV_Controller_gerbers.zip)
 
 **Board**
 - 125 x 70 mm with 6 mm rounded corners, single-sided (B.Cu).
@@ -128,17 +200,17 @@ cable works. VBS, IN- and IN+ are wired on the module to the line you want to me
 - **Calibrate the current sense in firmware:** amps per ADC volt depends on the IBT-2's IS resistor and the
   10k / 15k divider.
 
-#### Files
+### Files (in each board folder)
 
 | Path | What |
 |---|---|
-| `circuits/UGV_Controller/UGV_Controller.kicad_pro` | KiCad 10 project (schematic + PCB) |
-| `circuits/UGV_Controller/lib/` | Project library: BNO055 symbol, footprint and STEP (the INA226 module parts are kept but no longer used) |
-| `circuits/UGV_Controller/UGV_Controller_gerbers.zip`, `gerbers/` | B.Cu, B.Mask, F.SilkS, Edge.Cuts, drill + map |
-| `circuits/UGV_Controller/laser/` | Mirrored laser SVGs: `*_engrave.svg` (copper to remove) and `*_cut.svg` (outline + every hole, red hairlines) |
-| `circuits/UGV_Controller/UGV_Controller.step` | 3D model of the assembled board |
-| `circuits/UGV_Controller/docs/` | Renders and the schematic PDF |
-| `circuits/UGV_Controller/drc.txt`, `erc.txt` | Check reports |
+| `*.kicad_pro`, `*.kicad_sch`, `*.kicad_pcb` | KiCad 10 project (schematic + PCB) |
+| `lib/` | Project library: BNO055 symbol, footprint and STEP. The Glyph folder also has the Glyph S3 symbol, footprint and placeholder STEP |
+| `*_gerbers.zip`, `gerbers/` | B.Cu, B.Mask, F.SilkS, Edge.Cuts, drill + map |
+| `laser/` | Mirrored laser SVGs: `*_engrave.svg` (copper to remove) and `*_cut.svg` (outline + every hole, red hairlines) |
+| `*.step` | 3D model of the assembled board |
+| `docs/` | Renders and the schematic PDF |
+| `drc.txt`, `erc.txt` | Check reports |
 
 The ESP32-S3-DevKitC-1 symbol, footprint and STEP model (SnapEDA) are installed in KiCad's global libraries as
 `ESP32-S3-DEVKITC-1-N8R2` from `~/Documents/KiCad/Custom Components/ESP32-S3-DEVKITC-1-N8R2/`. The footprint and
