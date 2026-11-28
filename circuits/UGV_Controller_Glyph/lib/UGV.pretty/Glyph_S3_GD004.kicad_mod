@@ -1,0 +1,281 @@
+(footprint "Glyph_S3_GD004"
+  (version 20241229)
+  (generator "kicad-mcp")
+  (generator_version "9.0")
+  (layer "F.Cu")
+  (descr "PCBcupid Glyph ESP32-S3 (GD004), 50.8 x 22.9 mm, Feather-style 1x16 + 1x12 headers, 2.0 mm pads for laser etching, plugged into female headers. Pad positions from PCBcupid's GD004 footprint.")
+  (tags "ESP32-S3 Glyph PCBcupid GD004 Feather module")
+
+  (property "Reference" "REF**" (at 0 -1.27 0)
+    (layer "F.SilkS")
+    (uuid "a3be791b-21c7-4f0e-8c08-94cdab8d5417")
+    (effects (font (size 1 1) (thickness 0.15)))
+  )
+  (property "Value" "Glyph_S3_GD004" (at 0 1.27 0)
+    (layer "F.Fab")
+    (uuid "4be91c3c-e0d5-4d29-b29f-ea95bc7a9230")
+    (effects (font (size 1 1) (thickness 0.15)))
+  )
+  (property "Datasheet" "" (at 0 0 0)
+    (layer "F.Fab")
+    (uuid "b12e2d02-8b36-4cee-bd09-78720a2ce3d6")
+    (effects (font (size 1 1) (thickness 0.15)))
+  )
+
+  (fp_rect
+    (start -25.67 -11.68)
+    (end 25.67 11.68)
+    (stroke (width 0.05) (type default))
+    (fill none)
+    (layer "F.CrtYd")
+    (uuid "c2496e4a-84ed-4453-998e-08e577a3b89b")
+  )
+
+  (fp_rect
+    (start -25.54 -11.55)
+    (end 25.54 11.55)
+    (stroke (width 0.12) (type default))
+    (fill none)
+    (layer "F.SilkS")
+    (uuid "f87bdf8c-44eb-4fe8-86e7-c0eb5680530a")
+  )
+
+  (fp_rect
+    (start -25.42 -11.43)
+    (end 25.42 11.43)
+    (stroke (width 0.1) (type default))
+    (fill none)
+    (layer "F.Fab")
+    (uuid "51ed5d34-7e36-485d-88df-dbbfea2ea42e")
+  )
+
+  (pad "1" thru_hole rect
+    (at -19.0592 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "203b8243-3600-4949-9c60-7f7b0c7b3246")
+  )
+
+  (pad "2" thru_hole circle
+    (at -16.5192 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "8bb08ff8-3dfb-49f0-aeb9-f53018343058")
+  )
+
+  (pad "3" thru_hole circle
+    (at -13.9792 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "6223f7c0-bdee-43e2-b530-a1aedb2b32a6")
+  )
+
+  (pad "4" thru_hole circle
+    (at -11.4392 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "c0844e76-d7e8-47b3-a4e3-d5ad7453f83f")
+  )
+
+  (pad "5" thru_hole circle
+    (at -8.8992 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "e494cc05-c07a-4140-b390-438233a7c553")
+  )
+
+  (pad "6" thru_hole circle
+    (at -6.3592 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "0726bc96-80a3-430e-8fd6-197bdf7f386d")
+  )
+
+  (pad "7" thru_hole circle
+    (at -3.8192 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "e5316d6b-5ef9-470d-b078-964af9c1be8b")
+  )
+
+  (pad "8" thru_hole circle
+    (at -1.2792 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "3182900c-427e-482c-ba52-d58050d56adf")
+  )
+
+  (pad "9" thru_hole circle
+    (at 1.2608 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "1045c0a9-fa66-4b1f-806c-684b2c4f291a")
+  )
+
+  (pad "10" thru_hole circle
+    (at 3.8008 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "0e0d8793-575d-4199-a7ba-b25e59bbb644")
+  )
+
+  (pad "11" thru_hole circle
+    (at 6.3408 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "0a5a47f4-748c-4d04-b121-a43a85cf0874")
+  )
+
+  (pad "12" thru_hole circle
+    (at 8.8808 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "0b4338f2-a437-4ac8-ae9c-cd90c47be03c")
+  )
+
+  (pad "13" thru_hole circle
+    (at 11.4208 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "3c12a507-9914-4ec2-8894-2b2026fe2268")
+  )
+
+  (pad "14" thru_hole circle
+    (at 13.9608 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "711a7513-d52b-40cd-aead-3dac769cc8db")
+  )
+
+  (pad "15" thru_hole circle
+    (at 16.5008 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "c0bfce2a-9544-42f9-ad60-2d581598c735")
+  )
+
+  (pad "16" thru_hole circle
+    (at 19.0408 10.1682)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "979d7cde-89c4-4249-859c-1bee9884e612")
+  )
+
+  (pad "17" thru_hole rect
+    (at -8.92 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "37581f49-d75a-42d9-acee-60fb29a1f79f")
+  )
+
+  (pad "18" thru_hole circle
+    (at -6.38 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "d9c50f48-4571-464d-a61b-d75dafb3d6e6")
+  )
+
+  (pad "19" thru_hole circle
+    (at -3.84 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "ee229a75-3a5e-4893-89ec-6b383f253086")
+  )
+
+  (pad "20" thru_hole circle
+    (at -1.3 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "1687113c-fffd-417f-b361-13ce87d49952")
+  )
+
+  (pad "21" thru_hole circle
+    (at 1.24 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "0abebe7d-97f1-4fb3-98a8-d1682aa26fc5")
+  )
+
+  (pad "22" thru_hole circle
+    (at 3.78 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "7180c659-a403-4fcc-852b-9d1cbd2e43d1")
+  )
+
+  (pad "23" thru_hole circle
+    (at 6.32 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "b2c98f36-4586-41fe-9516-048986d9346b")
+  )
+
+  (pad "24" thru_hole circle
+    (at 8.86 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "7209969e-b6ed-4153-b216-7cad3c1ef8b7")
+  )
+
+  (pad "25" thru_hole circle
+    (at 11.4 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "6f424657-00cc-4c66-8010-1229b428c282")
+  )
+
+  (pad "26" thru_hole circle
+    (at 13.94 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "c3b4f8b3-3f7a-489b-8742-5edda39f6cf2")
+  )
+
+  (pad "27" thru_hole circle
+    (at 16.48 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "f43bf429-24a8-4ce6-b138-1998676cf854")
+  )
+
+  (pad "28" thru_hole circle
+    (at 19.02 -10.1618)
+    (size 2 2)
+    (drill 1)
+    (layers "*.Cu" "*.Mask")
+    (uuid "2cff0a5d-84d1-41b8-b711-ccb8c5a32a73")
+  )
+
+	(model "${KIPRJMOD}/lib/3d/Glyph_S3_placeholder.step"
+		(offset (xyz 0 0 11))
+		(scale (xyz 1 1 1))
+		(rotate (xyz 0 0 0))
+	)
+)
