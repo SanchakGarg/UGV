@@ -5,11 +5,12 @@ Unmanned ground vehicle: electronics and design files.
 ## Circuit
 
 There are two versions of the controller. Both are single-sided boards with the same motor connectors, IMU, INA226
-cable and expansion port; they differ in the ESP32-S3 board they carry and in size.
+cable and expansion port; they differ in the ESP32-S3 board they carry and in size. The Glyph version also has a
+NeoPixel port for two LED strips.
 
 | Folder | ESP32-S3 board | Size | Wire links |
 |---|---|---|---|
-| [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 100 x 70 mm | 1 |
+| [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 100 x 70 mm | 2 |
 | [`circuits/UGV_Controller_DevKitC`](circuits/UGV_Controller_DevKitC) | Espressif **ESP32-S3-DevKitC-1-N8R2** | 125 x 70 mm | 2 |
 
 ### UGV Controller, Glyph S3 (`circuits/UGV_Controller_Glyph`)
@@ -31,7 +32,9 @@ cable and expansion port; they differ in the ESP32-S3 board they carry and in si
   edge.
 - **Under the IMU:** no tracks and no parts, only the GND pour. The pour also runs under the Glyph's antenna, so the
   copper side has no bare islands.
-- **1 wire link:** W1 takes 5V from the top-edge lane down to the expansion connector.
+- **2 wire links:**
+  - **W1** takes 5V from the top-edge lane down to the expansion connector.
+  - **W2** carries that 5V on from W1's lower end, down the gap between J6 and J7, to the NeoPixel connector J8.
 - **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
 
 **What's different from the DevKitC version**
@@ -40,8 +43,10 @@ cable and expansion port; they differ in the ESP32-S3 board they carry and in si
 - **One I2C bus** (GPIO14 SDA, GPIO16 SCL) for the BNO055, the INA226 and the expansion port. The S3's I2C handles the
   BNO055's clock stretching.
 - **No USB D+/D- on the expansion port:** the Glyph's only USB is its own USB-C. J6 is now 8-pin with a spare GPIO35.
-- **J7 is VCC GND SDA SCL ALE.** SDA and SCL are swapped against the INA226 module's header (VCC GND SCL SDA ALE), so
-  cross those two wires in the cable.
+- **J7 is VCC GND SDA SCL (4-pin).** SDA and SCL are swapped against the INA226 module's header (VCC GND SCL SDA ALE),
+  so cross those two wires in the cable. ALE isn't wired, so poll the INA226 over I2C.
+- **J8 drives two NeoPixel strips** on GPIO36 and GPIO37. Those two pins used to be the INA226 ALERT and the BNO055
+  RST. The BNO055's RST is now left open, as in 7Semi's own wiring diagram; reset it over I2C if needed.
 - **Power LED on 5V** (R1 1k). C1 / C2 sit across the top-edge 5V and GND lanes.
 - **D1 feeds the Glyph's 5V (USB) pin,** so its USB-C can't back-power the board.
 
@@ -56,7 +61,7 @@ cable and expansion port; they differ in the ESP32-S3 board they carry and in si
 |---|---|---|---|
 | 8 | MOTOR_EN (all four) | 17 / 18 | CAN TX / RX |
 | 14 / 16 | I2C SDA / SCL (BNO055, INA226, J6) | 35 | J6 spare |
-| 36 | INA226 ALERT | 37 | BNO055 RST |
+| 36 | NeoPixel DATA1 (J8) | 37 | NeoPixel DATA2 (J8) |
 
 - **GPIO43 / 44 are UART0.** GPIO43 prints the boot log, so M4's LPWM toggles while the ESP32 boots. MOTOR_EN is held
   low by R2 then, so the drivers stay off. Use the USB CDC serial, not UART0.
@@ -66,12 +71,22 @@ cable and expansion port; they differ in the ESP32-S3 board they carry and in si
 |---|---|---|---|---|---|---|---|---|
 | Signal | 5V | 3V3 | GND | SDA | SCL | CAN_TX | CAN_RX | GPIO35 |
 
-| J7 pin | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|
-| Signal | VCC (3V3) | GND | SDA | SCL | ALE (GPIO36) |
+| J7 pin | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Signal | VCC (3V3) | GND | SDA | SCL |
+
+| J8 pin (NeoPixel) | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Signal | 5V | GND | DATA1 (GPIO36) | DATA2 (GPIO37) |
+
+- **J8** is a JST-XH 4P below J7. Its 5V comes from the 5V bus through W1 and W2, and its GND goes into the
+  bottom-strip GND track.
+- **3.3 V data:** the ESP32 drives the strips' data lines at 3.3 V. Most WS2812B strips read that fine at 5 V. If the
+  first pixel flickers, add a level shifter (for example a 74AHCT125) at the strip end. A 330 R resistor in series at
+  each strip's DIN is also good practice.
 
 **Building it**
-- Fit W1 first.
+- Fit W1 and W2 first. Use solid wire of about 0.8 mm or thicker: all the strip current runs through them.
 - R2 sits under the Glyph, so solder it before the female headers go on.
 - **Glyph library:** the footprint (`UGV:Glyph_S3_GD004`) and symbol (`UGV:Glyph_S3`) are in the project library.
   - **Footprint:** pad positions come from PCBcupid's GD004 footprint, with 2 mm pads for laser etching and no
