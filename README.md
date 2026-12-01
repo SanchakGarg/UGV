@@ -274,3 +274,10 @@ The ESP32-S3-DevKitC-1 symbol, footprint and STEP model (SnapEDA) are installed 
 `ESP32-S3-DEVKITC-1-N8R2` from `~/Documents/KiCad/Custom Components/ESP32-S3-DEVKITC-1-N8R2/`. The footprint and
 symbol are embedded in the board and schematic, so the project opens without that library. Only the DevKit's 3D model
 needs it.
+
+## Simulation
+
+[`simulation/`](simulation/README.md) is an Isaac Sim 6.2 simulation of the UGV in a procedural city. The robot
+has its real dimensions, and an OAK-D Lite stereo camera feeds stereo visual SLAM (cuVSLAM) and Nav2 to reach a goal
+while avoiding obstacles. The same ROS 2 stack is meant to run on the Jetson Orin Nano, with the ESP32 taking
+`/cmd_vel`. It runs on a Linux PC with an NVIDIA RTX GPU; see [`simulation/README.md`](simulation/README.md).
