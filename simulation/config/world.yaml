@@ -1,0 +1,41 @@
+# Procedural city and run settings for isaac/run_sim.py. World frame: x east, y north, z up, metres.
+# The same seed always builds the same city, and the same prior map for Nav2.
+
+seed: 0
+
+city:
+  streets_each_side: 1     # street lines at k * pitch for k = -1..1 in x and y (3 x 3 streets, 4 x 4 blocks)
+  block_size: 32.0         # buildable square between streets
+  street_width: 12.0       # building line to building line
+  road_width: 7.0          # asphalt; the rest is sidewalk (2.5 m each side), flush with the road
+  floor_height: 3.2
+  min_floors: 2
+  max_floors: 8
+  plaza_chance: 0.1        # chance a lot is an open plaza instead of a building
+  wall_margin: 4.0         # open ring between the outer blocks and the perimeter wall
+  wall_height: 2.0
+
+traffic:
+  parked_car_chance: 0.35  # per 6 m parking slot along each kerb
+  route_obstacles: 10      # cones, barriers, bins, box piles placed in the road on the default route
+  scatter_obstacles: 40    # elsewhere in the city
+
+pedestrians:
+  count: 12                # walking up and down sidewalks
+  crossing: 3              # of those, walking across the road on the default route
+  collide: true            # kinematic colliders; false = the robot can drive through them
+
+spawn: [-22.0, 0.0, 0.0]   # x, y, yaw_deg. Yaw must be 0 (the prior map is axis-aligned).
+goal: [0.0, 50.0, 90.0]    # default goal, world frame: east 22 m, turn left at the crossing, north 50 m
+
+lighting:
+  sun_intensity: 3000.0
+  sun_elevation_deg: 55.0
+  sun_azimuth_deg: 35.0
+  sky_intensity: 800.0
+
+sim:
+  physics_hz: 240          # must be a multiple of loop_hz
+  loop_hz: 60              # app loop: clock, IMU, wheel commands and ground truth publish at this rate.
+                           # Must be a multiple of the camera fps (robot.yaml). Set 240 for a 240 Hz IMU
+                           # (cuVSLAM visual-inertial mode); the sim then renders 4x more frames per second.

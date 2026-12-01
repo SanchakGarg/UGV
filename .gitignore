@@ -27,3 +27,9 @@ _autosave-*
 # KiCad MCP backups
 .mcp-backups/
 **/.mcp-backups/
+
+# simulation: generated textures / stages, colcon output
+simulation/.cache/
+simulation/ros2_ws/build/
+simulation/ros2_ws/install/
+simulation/ros2_ws/log/

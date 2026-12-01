@@ -1,0 +1,55 @@
+# UGV geometry and sensors: the single source of truth for the robot.
+#
+# Both the Isaac Sim robot (isaac/ugv_isaac/robot_usd.py) and the ROS URDF
+# (tools/gen_urdf.py -> ros2_ws/src/ugv_sim/urdf/ugv.urdf) are built from this file, so the stereo
+# baseline cuVSLAM reads from TF always matches the simulated cameras. After editing, re-run
+# `python3 simulation/tools/gen_urdf.py` and rebuild the ROS workspace.
+#
+# Units: metres, kilograms, seconds, radians unless a key says _deg.
+# Robot frame: x forward, y left, z up. base_footprint is on the ground under the centre of the box.
+
+chassis:
+  length: 0.360            # x
+  width: 0.250             # y
+  height: 0.100            # z
+  ground_clearance: 0.020  # bottom of the box above the ground (box spans 0.020 - 0.120)
+  mass: 4.0                # box + battery + Jetson + electronics (guess; set to the real value)
+
+wheels:                    # 4 wheels, one per corner, skid steer (one BTS7960 per motor)
+  diameter: 0.140          # axles end up at 0.070, the middle of the box
+  width: 0.045
+  mass: 0.25
+  x_offset: 0.110          # wheel centres at +/- x_offset (front / rear); 0.110 = flush with box ends
+  side_gap: 0.005          # gap between the box side and the inner face of the wheel
+  friction_static: 1.0
+  friction_dynamic: 0.8
+  drive_damping: 1.0       # USD angular drive damping, N*m per deg/s (stiff velocity tracking)
+  max_torque: 2.0          # N*m per wheel at the wheel (motor + gearbox limit; set to your motors)
+  # Skid steer turns by sliding the wheels sideways, so the robot turns slower than a
+  # differential drive with the same track. The sim converts /cmd_vel to wheel speeds with an
+  # effective track = real track * skid_track_factor. Tune it: command a turn and compare the
+  # yaw rate on /ground_truth/odom with the command.
+  skid_track_factor: 1.5
+
+camera:                    # Luxonis OAK-D Lite, stereo pair = 2 x OV7251 global-shutter mono
+  body_size: [0.0175, 0.091, 0.028]   # depth (x), width (y), height (z)
+  mount: front_top         # on top of the box, front face flush with the box front, centred
+  pitch_down_deg: 0.0      # tilt down (positive) if you mount it angled
+  baseline: 0.075          # distance between the two mono cameras
+  width: 640
+  height: 480
+  hfov_deg: 73.0           # OV7251 on the OAK-D Lite: 73 H / 58 V / 86 D
+  fps: 30
+  depth:                   # what the OAK's on-chip stereo depth looks like (ros oak_depth node)
+    min_range: 0.35        # ~fx * baseline / 95 px max disparity
+    max_range: 10.0
+    subpixel_noise_px: 0.1 # disparity noise; depth noise = z^2 * this / (fx * baseline)
+    dropout: 0.02          # fraction of random invalid pixels
+    decimation: 2          # depth -> point cloud at 320 x 240
+
+imu:                       # the OAK-D Lite's IMU, at the centre of the camera body
+  enabled: true
+
+limits:                    # used by Nav2 and the sim's wheel controller
+  max_linear_speed: 0.5    # m/s
+  max_angular_speed: 1.0   # rad/s (on-the-spot skid-steer turns are where VSLAM loses track)
