@@ -49,7 +49,7 @@ robot and the ROS URDF are built from it.
 | `config/robot.yaml`, `config/world.yaml` | Robot geometry and sensors; city seed, sizes, obstacles, pedestrians, spawn, goal, lighting, sim rates |
 | `isaac/run_sim.py` | Isaac Sim entry point |
 | `isaac/ugv_isaac/` | `layout.py` (seeded city), `textures.py` (procedural textures), `city_usd.py` and `robot_usd.py` (plain USD), `ros_graph.py` (ROS 2 OmniGraph), `pedestrians.py` |
-| `ros2_ws/src/ugv_sim/` | ROS 2 package: launch files, Nav2/cuVSLAM config, URDF, prior maps, `oak_depth`, `go_to_goal` |
+| `ros2_ws/src/ugv_sim/` | ROS 2 package: launch files, Nav2/cuVSLAM config, URDF, prior maps, `oak_depth`, `go_to_goal`, `rerun_bridge` |
 | `tools/gen_urdf.py` | robot.yaml -> `urdf/ugv.urdf` + `config/robot_generated.yaml` (footprint, speed limits, depth model) |
 | `tools/preview_city.py` | Top-down PNG of a city seed (and its prior map with `--write-map`); no Isaac needed |
 | `tools/build_stage.py` | Builds the whole stage with `usd-core` (no Isaac) and checks UVs, materials, joints and the camera vs. URDF match |
@@ -120,6 +120,39 @@ ros2 run ugv_sim go_to_goal
 At the end of a run, `go_to_goal` prints how Nav2 finished, where the robot really is, the VSLAM position error,
 and that error as a percentage of the distance driven. Add `--log run.csv` for the whole trajectory.
 
+### Rerun viewer (optional)
+
+[Rerun](https://rerun.io) can show the run next to RViz, or instead of it. It shows:
+- a 3D view: the prior map, the robot at its VSLAM pose, the VSLAM path (yellow) against the true path
+  (green), the depth points and the Nav2 plan;
+- the left, right and depth images;
+- time plots of the VSLAM error, `cmd_vel` and the tracking quality.
+
+Everything is on the simulation clock, so you can scrub back through a run. `rerun_bridge` subscribes to the
+topics and sends them to the viewer. The viewer can run on another machine, for example Windows when ROS
+runs in WSL.
+
+`rerun-sdk` needs numpy 2, and ROS Jazzy's Python packages use Ubuntu's numpy 1.26. Install it in a venv that
+can still see ROS:
+
+```bash
+python3 -m venv --system-site-packages ~/rerun_venv
+~/rerun_venv/bin/pip install rerun-sdk
+~/rerun_venv/bin/rerun --version        # the viewer must be this same version
+```
+
+1. Start the viewer, either with `~/rerun_venv/bin/rerun` or with a same-version `rerun` on the machine with the
+   screen. It listens on TCP 9876.
+2. Start the bringup with the bridge:
+   ```bash
+   ros2 launch ugv_sim bringup.launch.py rerun:=true rerun_python:=$HOME/rerun_venv/bin/python
+   ```
+   Add `rviz:=false` to use Rerun alone.
+3. To record a run to a file instead of streaming it, then open it later with `rerun run.rrd`:
+   ```bash
+   ~/rerun_venv/bin/python $(ros2 pkg prefix ugv_sim)/lib/ugv_sim/rerun_bridge --ros-args -p save:=run.rrd
+   ```
+
 ## Options
 
 | Where | Option | Effect |
@@ -130,6 +163,7 @@ and that error as a percentage of the distance driven. Add `--log run.csv` for t
 | bringup | `vslam:=cuvslam\|rtabmap` | GPU cuVSLAM (default) or CPU RTAB-Map |
 | bringup | `prior_map:=false` | No street map, pure exploration |
 | bringup | `rviz:=false`, `nav2_delay:=8.0` | No RViz / seconds VSLAM gets before Nav2 starts |
+| bringup | `rerun:=true rerun_python:=...`, `rerun_url:=...` | Stream to a Rerun viewer (see above) |
 | `world.yaml` | `traffic`, `pedestrians`, `city`, `lighting` | Obstacle counts, walkers, city size, sun |
 | `world.yaml` | `sim.loop_hz` | 60 by default. Use 240 for a 240 Hz IMU (cuVSLAM `tracking_mode: 1`, also set its `calibration_frequency`) |
 | `robot.yaml` | Dimensions, masses, camera pose/tilt, speeds | Re-run `python3 simulation/tools/gen_urdf.py`, then rebuild the workspace |

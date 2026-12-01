@@ -24,6 +24,7 @@ setup(
         "console_scripts": [
             "oak_depth = ugv_sim.oak_depth:main",
             "go_to_goal = ugv_sim.go_to_goal:main",
+            "rerun_bridge = ugv_sim.rerun_bridge:main",
         ],
     },
 )

@@ -1,10 +1,11 @@
 """Everything on the ROS side of the sim (what would run on the Jetson Orin Nano):
 
   robot_state_publisher (URDF)       oak_depth -> depth_image_proc -> /oak/points
-  VSLAM (cuVSLAM or RTAB-Map)        Nav2 (prior street map + camera obstacles)        RViz
+  VSLAM (cuVSLAM or RTAB-Map)        Nav2 (prior street map + camera obstacles)        RViz / Rerun
 
     ros2 launch ugv_sim bringup.launch.py
     ros2 launch ugv_sim bringup.launch.py vslam:=rtabmap prior_map:=false rviz:=false
+    ros2 launch ugv_sim bringup.launch.py rerun:=true      # Rerun viewer must already be running
 """
 import os
 
@@ -37,6 +38,11 @@ def generate_launch_description():
         DeclareLaunchArgument("map", default_value=os.path.join(pkg, "maps", "city_seed0.yaml"),
                               description="prior map yaml (run_sim.py prints the one for its seed)"),
         DeclareLaunchArgument("rviz", default_value="true"),
+        DeclareLaunchArgument("rerun", default_value="false",
+                              description="stream to a Rerun viewer (pip install rerun-sdk; start `rerun` first)"),
+        DeclareLaunchArgument("rerun_url", default_value="rerun+http://127.0.0.1:9876/proxy"),
+        DeclareLaunchArgument("rerun_python", default_value="python3",
+                              description="python with rerun-sdk installed, e.g. ~/rerun_venv/bin/python"),
         DeclareLaunchArgument("nav2_delay", default_value="8.0",
                               description="seconds to let VSLAM initialise before starting Nav2"),
 
@@ -66,4 +72,8 @@ def generate_launch_description():
 
         Node(package="rviz2", executable="rviz2", arguments=["-d", os.path.join(cfg, "ugv.rviz")],
              parameters=[sim_time], condition=IfCondition(LaunchConfiguration("rviz")), output="log"),
+        Node(package="ugv_sim", executable="rerun_bridge", name="rerun_bridge", output="screen",
+             prefix=[LaunchConfiguration("rerun_python"), " "],
+             parameters=[{"connect": LaunchConfiguration("rerun_url"), **sim_time}],
+             condition=IfCondition(LaunchConfiguration("rerun"))),
     ])
