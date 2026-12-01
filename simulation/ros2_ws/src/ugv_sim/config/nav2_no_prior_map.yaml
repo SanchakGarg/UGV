@@ -1,0 +1,13 @@
+# prior_map:=false: no street map. The global costmap starts empty (all unknown) and only knows what
+# the camera has seen. Fixed size (not rolling) so a far goal is never outside it; 0.2 m cells keep
+# a 260 m square cheap. Centre = robot start (map frame origin); the default city is +/- 87 m.
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["voxel_layer", "inflation_layer"]
+      rolling_window: false
+      width: 260
+      height: 260
+      origin_x: -130.0
+      origin_y: -130.0
+      resolution: 0.2

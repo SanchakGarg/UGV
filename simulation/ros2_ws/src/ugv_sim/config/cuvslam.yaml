@@ -1,0 +1,31 @@
+# Isaac ROS Visual SLAM 4.6 (cuVSLAM 15, ROS 2 Jazzy) for the OAK-D Lite stereo pair.
+# Intrinsics come from camera_info K; the stereo baseline from TF (URDF optical frames), so
+# camera_info R must be identity and D zero (the sim publishes that; check the real OAK's too).
+/**:
+  ros__parameters:
+    use_sim_time: true
+    num_cameras: 2
+    min_num_images: 2
+    rectified_images: true
+    tracking_mode: 0                  # 0 = stereo, 1 = visual-inertial (needs a fast IMU: set
+                                      # world.yaml sim.loop_hz 240 and calibration_frequency 240)
+    base_frame: base_footprint
+    odom_frame: odom
+    map_frame: map
+    camera_optical_frames: ["oak_left_camera_optical_frame", "oak_right_camera_optical_frame"]
+    imu_frame: oak_imu_frame
+    calibration_frequency: 60.0       # IMU rate = sim loop_hz
+    gyro_noise_density: 0.000244
+    gyro_random_walk: 0.000019393
+    accel_noise_density: 0.001862
+    accel_random_walk: 0.003
+    publish_map_to_odom_tf: true
+    publish_odom_to_base_tf: true
+    enable_localization_n_mapping: true   # SLAM with loop closure; false = visual odometry only
+    enable_ground_constraint_in_odometry: true   # flat city: keeps the camera height/pitch sane
+    enable_ground_constraint_in_slam: true
+    sync_matching_threshold_ms: 5.0
+    image_jitter_threshold_ms: 70.0   # default 34 ms is tight for 30 Hz
+    enable_slam_visualization: true   # /visual_slam/tracking/slam_path etc. for RViz
+    enable_landmarks_view: false
+    enable_observations_view: false

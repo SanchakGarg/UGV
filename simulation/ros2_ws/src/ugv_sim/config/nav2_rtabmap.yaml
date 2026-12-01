@@ -1,0 +1,7 @@
+# vslam:=rtabmap: RTAB-Map's stereo odometry replaces cuVSLAM's odometry topic.
+bt_navigator:
+  ros__parameters:
+    odom_topic: /rtabmap/odom
+controller_server:
+  ros__parameters:
+    odom_topic: /rtabmap/odom
