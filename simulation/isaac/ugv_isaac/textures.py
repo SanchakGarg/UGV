@@ -361,7 +361,7 @@ def ensure_textures(verbose: bool = True) -> dict:
         if not os.path.exists(p):
             fn().save(p, quality=90)
             made += 1
-        paths[name] = p
+        paths[name] = p.replace("\\", "/")  # forward slashes: safe USD asset paths on Windows
     if verbose and made:
         print(f"[ugv_isaac] generated {made} textures in {out}")
     return paths
