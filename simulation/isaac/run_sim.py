@@ -13,6 +13,9 @@ Then start the ROS side (see simulation/README.md):
 import argparse
 import os
 import sys
+import threading
+import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -41,18 +44,48 @@ EXTENSIONS = [
     "isaacsim.sensors.physics.nodes",
     "isaacsim.sensors.experimental.physics",
 ]
-ext_mgr = omni.kit.app.get_app().get_extension_manager()
-for ext in EXTENSIONS:
-    if not ext_mgr.set_extension_enabled_immediate(ext, True):
-        carb.log_warn(f"[ugv] could not enable extension {ext}")
-app.update()
-
-from ugv_isaac import city_usd, layout, params, pedestrians, robot_usd, ros_graph, textures  # noqa: E402
-from ugv_isaac.robot_usd import CAM_LOOK_FORWARD  # noqa: E402
 
 
 def log(msg: str):
     print(f"[ugv] {msg}", flush=True)
+
+
+# Setup watchdog: if one step takes over a minute, print where the main thread is (every 30 s),
+# so a hang on a new machine shows up as a stack instead of a silent console.
+_step = {"name": "starting", "t": time.time(), "done": False}
+
+
+def step(msg: str):
+    _step.update(name=msg, t=time.time())
+    log(msg)
+
+
+def _watchdog():
+    main_id = threading.main_thread().ident
+    while True:
+        time.sleep(30)
+        if _step["done"]:
+            return
+        waited = time.time() - _step["t"]
+        if waited > 60:
+            frame = sys._current_frames().get(main_id)
+            where = "".join(traceback.format_stack(frame)[-6:]) if frame else "?"
+            print(f"[ugv] still on '{_step['name']}' after {waited:.0f} s; main thread is at:\n{where}", flush=True)
+
+
+threading.Thread(target=_watchdog, daemon=True).start()
+
+ext_mgr = omni.kit.app.get_app().get_extension_manager()
+for ext in EXTENSIONS:
+    step(f"enabling extension {ext}")
+    if not ext_mgr.set_extension_enabled_immediate(ext, True):
+        carb.log_warn(f"[ugv] could not enable extension {ext}")
+step("first app update")
+app.update()
+
+step("importing ugv_isaac")
+from ugv_isaac import city_usd, layout, params, pedestrians, robot_usd, ros_graph, textures  # noqa: E402
+from ugv_isaac.robot_usd import CAM_LOOK_FORWARD  # noqa: E402
 
 
 def setup_timing(physics_dt: float, loop_dt: float) -> str:
@@ -130,30 +163,36 @@ def main():
         raise SystemExit(f"world.yaml sim.loop_hz ({loop_hz}) must be a multiple of the camera fps "
                          f"({robot.camera.fps:g})")
 
+    step("creating a new stage")
     ctx = omni.usd.get_context()
     ctx.new_stage()
     app.update()
     stage = ctx.get_stage()
     city_usd.set_stage_defaults(stage)
 
-    log("generating textures (first run only) ...")
+    step("generating textures (first run only, can take a few minutes) ...")
     tex = textures.ensure_textures()
+    step("laying out the city")
     lay = layout.build_layout(world)
-    log(f"building city seed {world.seed}: {len(lay.buildings)} buildings, {len(lay.props)} props, "
+    step(f"building city seed {world.seed}: {len(lay.buildings)} buildings, {len(lay.props)} props, "
         f"{len(lay.walkers)} pedestrians")
     city_usd.build_city(stage, lay, tex, world.lighting)
+    step("building pedestrians and the robot")
     walkers = city_usd.build_walkers(stage, lay, collide=bool(world.pedestrians.get("collide", True)))
     parts = robot_usd.build_robot(stage, robot, world.spawn[:2])
     imu_path = create_imu(stage, parts) if robot.imu_enabled else None
     if not args.headless:
         add_chase_camera(stage, parts)
+    step("setting up physics and render timing")
     timing = setup_timing(1.0 / physics_hz, 1.0 / loop_hz)
     log(f"timing: physics {physics_hz} Hz, app loop {loop_hz} Hz, cameras {robot.camera.fps:g} Hz ({timing})")
 
+    step("building the ROS 2 graphs")
     ros_graph.build_robot_graph(robot, parts, imu_path)
     ros_graph.build_camera_graph(robot, parts)
     peds = pedestrians.Pedestrians(stage, walkers)
 
+    step("exporting the prior map")
     map_yaml = layout.export_map(lay, os.path.join(params.ROS_PKG_DIR, "maps", f"city_seed{world.seed}.yaml"))
     if args.save_usd:
         stage.Export(args.save_usd)
@@ -167,7 +206,11 @@ def main():
     log("  goals are in the VSLAM map frame: origin = robot start, x = its forward direction, y = left")
 
     timeline = omni.timeline.get_timeline_interface()
+    step("starting the simulation")
     timeline.play()
+    app.update()
+    _step["done"] = True
+    log("running (close the window or press Ctrl+C to stop)")
     while app.is_running():
         app.update()
         if timeline.is_playing():
