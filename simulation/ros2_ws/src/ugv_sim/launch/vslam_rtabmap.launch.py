@@ -8,7 +8,7 @@ def generate_launch_description():
     p = {
         "use_sim_time": True, "frame_id": "base_footprint", "odom_frame_id": "odom", "map_frame_id": "map",
         "subscribe_stereo": True, "subscribe_depth": False, "subscribe_rgb": False, "subscribe_odom_info": True,
-        "approx_sync": False, "sync_queue_size": 10, "topic_queue_size": 10, "publish_tf": True,
+        "approx_sync": True, "approx_sync_max_interval": 0.01, "sync_queue_size": 10, "topic_queue_size": 10, "publish_tf": True,
         "wait_for_transform": 0.2,
         "Rtabmap/ImagesAlreadyRectified": "true", "Reg/Force3DoF": "true", "Odom/Holonomic": "false",
         "Odom/Strategy": "0", "Odom/ResetCountdown": "1", "GFTT/MinDistance": "7", "Vis/MinInliers": "15",
