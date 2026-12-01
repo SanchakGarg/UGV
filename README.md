@@ -13,6 +13,9 @@ NeoPixel port for two LED strips.
 | [`circuits/UGV_Controller_Glyph`](circuits/UGV_Controller_Glyph) | PCBcupid **Glyph ESP32-S3** (GD004) | 100 x 70 mm | 2 |
 | [`circuits/UGV_Controller_DevKitC`](circuits/UGV_Controller_DevKitC) | Espressif **ESP32-S3-DevKitC-1-N8R2** | 125 x 70 mm | 2 |
 
+There's also a small [**bus rail**](#ugv-bus-rail-circuitsugv_bus_rail) board (`circuits/UGV_Bus_Rail`, 47 x 24 mm)
+that spreads battery power to the motor drivers.
+
 ### UGV Controller, Glyph S3 (`circuits/UGV_Controller_Glyph`)
 
 ![3D render](circuits/UGV_Controller_Glyph/docs/render_iso.png)
@@ -218,12 +221,49 @@ cable works. VBS, IN- and IN+ are wired on the module to the line you want to me
 - **Calibrate the current sense in firmware:** amps per ADC volt depends on the IBT-2's IS resistor and the
   10k / 15k divider.
 
+### UGV Bus Rail (`circuits/UGV_Bus_Rail`)
+
+A small power bus with two rows of six 5.08 mm screw terminals. The **top row is +BATT** and the **bottom row is
+GND**. Feed each rail from one screw and take up to five outputs from the other five: the four BTS7960 boards and a
+buck converter, for example.
+
+![3D render](circuits/UGV_Bus_Rail/docs/render_iso.png)
+
+| Component side | Copper side |
+|---|---|
+| ![Top](circuits/UGV_Bus_Rail/docs/render_top.png) | ![Bottom](circuits/UGV_Bus_Rail/docs/render_bottom.png) |
+
+- **Schematic:** [`docs/UGV_Bus_Rail_schematic.pdf`](circuits/UGV_Bus_Rail/docs/UGV_Bus_Rail_schematic.pdf)
+- **3D model:** [`UGV_Bus_Rail.step`](circuits/UGV_Bus_Rail/UGV_Bus_Rail.step)
+- **Gerbers:** [`UGV_Bus_Rail_gerbers.zip`](circuits/UGV_Bus_Rail/UGV_Bus_Rail_gerbers.zip)
+
+**Board**
+- 47 x 24 mm with 3 mm rounded corners, single-sided (B.Cu), every part on the front.
+- 4 x M3 holes 4 mm in from both edges. No copper comes within 4 mm of a hole centre.
+- **J1 (+BATT) and J2 (GND):** 6-way 5.08 mm terminal blocks (footprint: Phoenix MKDS 1,5/6-5,08). The wires go in
+  from the top and bottom edges. Cheap blue 5.08 mm blocks fit the same holes, and 2-way or 3-way blocks that slide
+  together work too.
+- **Rails:** each one is a solid pour about 10 mm wide with no thermal spokes on the pins. A 3 mm copper-free channel
+  separates + from GND.
+- **Bare copper strip:** the solder mask is left off a 6 mm strip along each pin row, so you can tin it or solder a
+  wire onto it.
+- **Checks:** DRC 0 violations, 0 unconnected pads, schematic parity clean. ERC 0 errors and 0 warnings.
+
+**Current**
+- The etched copper alone (35 um, 10 mm wide) carries about 10 A. That's not enough for four motors under load.
+- **For motor current:** lay a bare solid copper wire (1.5-2.5 mm², for example stripped house wire) along each pin
+  row on the copper side, and solder it to every pin. The wire then carries the current and the PCB just holds the
+  terminals.
+- **Feed in at a middle screw** (pin 3 or 4) so the current splits both ways along the rail.
+- **Check the terminals' rating.** Typical 5.08 mm screw terminals are rated about 10-16 A per screw. Put a fuse
+  between the battery and the +BATT feed.
+
 ### Files (in each board folder)
 
 | Path | What |
 |---|---|
 | `*.kicad_pro`, `*.kicad_sch`, `*.kicad_pcb` | KiCad 10 project (schematic + PCB) |
-| `lib/` | Project library: BNO055 symbol, footprint and STEP. The Glyph folder also has the Glyph S3 symbol, footprint and placeholder STEP |
+| `lib/` | Controllers only. Project library: BNO055 symbol, footprint and STEP. The Glyph folder also has the Glyph S3 symbol, footprint and placeholder STEP |
 | `*_gerbers.zip`, `gerbers/` | B.Cu, B.Mask, F.SilkS, Edge.Cuts, drill + map |
 | `laser/` | Mirrored laser SVGs: `*_engrave.svg` (copper to remove) and `*_cut.svg` (outline + every hole, red hairlines) |
 | `*.step` | 3D model of the assembled board |
