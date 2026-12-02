@@ -1,5 +1,9 @@
 # OAK-D Lite → Rerun
 
+Two scripts: `oak_rerun.py` streams the raw camera data, and `oak_reconstruct.py` builds a 3D model of a space.
+
+## Live feed: `oak_rerun.py`
+
 `oak_rerun.py` connects to a Luxonis OAK-D Lite over USB and streams it live to a [Rerun](https://rerun.io) viewer:
 the colour image, depth aligned to it (also shown as a 3D point cloud), both mono cameras, the IMU (on units that have one),
 and device health: chip temperature, CPU load, and the frame rate of each stream.
@@ -16,7 +20,33 @@ python oak_rerun.py --fps 15 --no-3d --jpeg 80    # lighter on a slow host / USB
 
 Other options: `--preset ROBOTICS` (stereo tuning), `--device <id>` (several OAKs connected). `python oak_rerun.py -h` lists all of them.
 
-Notes
+## 3D model of a space: `oak_reconstruct.py`
+
+Walk the camera slowly around the room. The model grows live in Rerun, showing the coloured voxel map, the camera path,
+and a tracking plot. Press Ctrl+C to stop, and the volume is turned into a mesh.
+
+```bash
+python oak_reconstruct.py --out room              # saves room.ply (mesh) + room_points.ply
+python oak_reconstruct.py --voxel 0.01 --depth-max 2 --out desk   # finer, for a desk or an object
+python oak_reconstruct.py --save scan.rrd         # keep the whole session as a Rerun recording
+```
+
+How it works: colour and depth are synced on the camera. Each frame is aligned to the latest keyframe with Open3D's
+RGB-D odometry (colour + depth, at half resolution). A new keyframe is taken every 10 cm / 8°. Each frame is then fused into a
+TSDF voxel volume (2 cm voxels, depth 0.25–3 m by default). No IMU is needed. It runs at about 15 fps on an Apple-silicon CPU.
+Open the `.ply` files in MeshLab, Blender or CloudCompare.
+
+Getting a good scan:
+- Move slowly and smoothly, and keep textured surfaces 0.3–3 m away in view. Bare walls, glass, mirrors and sky give the
+  stereo and the tracker nothing to lock on to.
+- If the console or the "Tracking" plot shows LOST, point the camera back where it last tracked and hold still. It relocks
+  when the view matches again, and nothing is fused in the meantime.
+- Drift adds up over long loops, since there's no loop closure. For a whole floor of a building, use RTAB-Map
+  (as in `simulation/`) rather than this.
+- Tuning: `--preset HIGH_DETAIL` or `ROBOTICS` changes the stereo depth, `--track-scale 1.0` is slower but more accurate,
+  and `--kf-dist` / `--kf-deg` set how often a keyframe is taken.
+
+## Notes
 - Written for depthai v3. The v2 API is different, so don't install `depthai<3`.
 - On Linux, add the Luxonis udev rule once or the device won't open:
   `echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666"' | sudo tee /etc/udev/rules.d/80-movidius.rules && sudo udevadm control --reload-rules && sudo udevadm trigger`

@@ -2,3 +2,4 @@ depthai>=3.0
 rerun-sdk>=0.24
 numpy
 opencv-python
+open3d>=0.18  # oak_reconstruct.py only
