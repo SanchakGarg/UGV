@@ -178,13 +178,14 @@ def setup_rerun(args, K: np.ndarray) -> None:
         ),
         collapse_panels=True,
     )
-    rr.init("oak_reconstruct", default_blueprint=bp)
+    rr.init("oak_reconstruct")
     if args.save:
-        rr.save(args.save)
+        rr.save(args.save, default_blueprint=bp)
     elif args.connect:
-        rr.connect_grpc(f"rerun+http://{args.connect}/proxy")
+        rr.connect_grpc(f"rerun+http://{args.connect}/proxy", default_blueprint=bp)
     else:
-        rr.spawn()
+        rr.spawn(default_blueprint=bp)
+    rr.send_blueprint(bp, make_active=True, make_default=True)  # override any layout the viewer remembers
     rr.log("world", rr.ViewCoordinates.RDF, static=True)  # world = first camera frame: x right, y down, z fwd
     rr.log("world/camera", rr.Pinhole(image_from_camera=K, resolution=[W, H],
                                       camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.15), static=True)
