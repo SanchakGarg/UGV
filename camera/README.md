@@ -39,8 +39,11 @@ Open the `.ply` files in MeshLab, Blender or CloudCompare.
 Getting a good scan:
 - Move slowly and smoothly, and keep textured surfaces 0.3–3 m away in view. Bare walls, glass, mirrors and sky give the
   stereo and the tracker nothing to lock on to.
-- If the console or the "Tracking" plot shows LOST, point the camera back where it last tracked and hold still. It relocks
-  when the view matches again, and nothing is fused in the meantime.
+- If the console or the "Tracking" plot shows LOST, point the camera back at an area you've already scanned and hold still.
+  It relocks against one of the last 30 keyframes, and nothing is fused in the meantime. The console shows why each frame was
+  rejected: moving too fast, view changed too much, or alignment doesn't fit.
+- Debugging a bad scan: `--debug` prints the tracking numbers for every frame. `--dump scan1` also saves the raw frames
+  (colour JPEG + 16-bit depth PNG), and `--replay scan1 --debug` re-runs the reconstruction on them later, without the camera.
 - Drift adds up over long loops, since there's no loop closure. For a whole floor of a building, use RTAB-Map
   (as in `simulation/`) rather than this.
 - Tuning: `--preset HIGH_DETAIL` or `ROBOTICS` changes the stereo depth, `--track-scale 1.0` is slower but more accurate,
