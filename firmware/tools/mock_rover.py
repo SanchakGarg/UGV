@@ -74,7 +74,8 @@ def telemetry():
         "net": {"state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local"},
         "port": {"mode": cfg["port"]["mode"], "st": "UART 115200 baud", "rx": 0, "tx": 0, "err": 0},
         "io": -1 if cfg["io35"] == "off" else state["io"],
-        "sys": {"heap": 201344, "hz": 998, "ct": 41.5, "ws": len(clients)},
+        "sys": {"heap": 201344, "hz": 998, "gap": 3, "ct": 41.5, "ws": len(clients),
+                "ctl": {"hz": 1000, "max": 140, "gap": 1060}},
     }
 
 

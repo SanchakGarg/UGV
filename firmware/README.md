@@ -30,6 +30,7 @@ driving and setting up the rover.
 - [Calibration](#calibration)
 - [LEDs](#leds)
 - [Working on the interface without hardware](#working-on-the-interface-without-hardware)
+- [How it runs: tasks and timing](#how-it-runs-tasks-and-timing)
 - [Code layout](#code-layout)
 - [Not yet tested on hardware](#not-yet-tested-on-hardware)
 
@@ -298,7 +299,11 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
   "net": { "state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local" },
   "port": { "mode": "uart", "st": "UART 115200 baud", "rx": 120, "tx": 5400, "err": 0 },
   "io": -1,                               // GPIO35 level, -1 when unused
-  "sys": { "heap": 201344, "hz": 998, "ct": 41.5, "ws": 1 }  // free heap, loop Hz, chip °C, web clients
+  "sys": {
+    "heap": 201344, "ct": 41.5, "ws": 1,  // free heap, chip °C, web clients
+    "hz": 998, "gap": 3,                  // main loop rate, and its longest gap in the last second (ms)
+    "ctl": { "hz": 1000, "max": 140, "gap": 1060 }  // motor task: steps/s, longest step (µs), longest gap (µs)
+  }
 }
 ```
 
@@ -538,14 +543,42 @@ python3 tools/mock_rover.py          # http://localhost:8080, then connect to lo
 The interface is plain HTML, CSS and JavaScript with no build step: edit `web/`, reload the page. Rebuild the firmware
 to put the changes on the board.
 
+## How it runs: tasks and timing
+
+The ESP32-S3 has two cores. The work is split so that nothing slow can hold up the motors:
+
+| Task | Core | Priority | Rate | Does |
+|---|---|---|---|---|
+| `motors` | 1 | 5 | 1 kHz, fixed (`vTaskDelayUntil`) | Ramp, PWM, failsafe, current sense (500 Hz), over-current trip, fault and no-load detection, probe |
+| Arduino `loop()` | 1 | 1 | about 1 kHz | Commands from every link, telemetry, expansion port (UART / CAN / I2C), Wi-Fi state machine, LEDs, BOOT button |
+| `sensors` | 0 | 2 | IMU 50 Hz, INA226 20 Hz | All I2C traffic, so a slow or missing sensor never blocks anything else |
+| Wi-Fi, `async_tcp` | 0 | system | on demand | Wi-Fi stack, web server and WebSocket |
+
+- **Motor control runs on its own.** It preempts the main loop, so a stall there doesn't touch it. Stalls come from
+  things like starting the hotspot (about 100 ms), saving settings to flash, or a slow client. The failsafe, ramp and
+  trip keep running through them.
+- **Commands cross tasks safely.** The web server only puts incoming messages in a queue (32 deep); the main loop
+  handles them. Motor state is guarded by one mutex, held for microseconds. Sensor readings are copied out under a
+  spinlock.
+- **Latency.** A command from the web page reaches the motors within about a millisecond of the main loop picking it
+  up. The page sends 20 times a second while you drive. Telemetry goes out at up to 50 Hz per link (20 Hz by
+  default).
+- **Fails safe when late.** If the main loop is ever stuck for longer than the failsafe timeout, commands stop
+  reaching the motor task and it stops the motors by itself.
+- **Nothing waits on a slow reader.** Telemetry for a client whose buffer is full is dropped, not queued, on the
+  WebSocket, USB and UART alike.
+- **Check it live:** the System page shows the motor task's rate, its longest step and its worst gap, and the main
+  loop's rate and worst gap (`sys.ctl` and `sys.gap` in telemetry). A healthy board shows 1000 Hz, a step well under
+  1 ms and a gap close to 1 ms.
+
 ## Code layout
 
 | Path | What it does |
 |---|---|
-| `src/main.cpp` | Start-up, the main loop (about 1 kHz on core 1) and the BOOT button |
+| `src/main.cpp` | Start-up, the main loop (core 1) and the BOOT button |
 | `src/pins.h` | Pin map, from the board's netlist |
 | `src/config.*` | Settings: defaults, JSON load / save / patch with range checks |
-| `src/motors.*` | PWM (LEDC, 20 kHz, 10-bit), ramp, failsafe, arming, current sense, fault and no-load detection, probe |
+| `src/motors.*` | The 1 kHz motor task: PWM (LEDC, 20 kHz, 10-bit), ramp, failsafe, arming, current sense, fault and no-load detection, probe |
 | `src/sensors.*` | BNO055 and INA226 on a task on core 0, IMU calibration storage, I2C scan |
 | `src/comms.*` | The JSON protocol, the text CLI, telemetry, and which link gets what |
 | `src/port.*` | Expansion port: UART, CAN (TWAI), I2C slave, GPIO35 |

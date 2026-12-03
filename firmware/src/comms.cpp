@@ -54,8 +54,8 @@ static uint32_t pendingApply = 0;
 static uint32_t restartAt = 0;
 static bool i2cScanWanted = false;
 
-// loop rate
-static uint32_t loopCount = 0, loopHz = 0, loopT0 = 0;
+// main loop rate, and its longest gap in the last second (how late commands can be picked up)
+static uint32_t loopCount = 0, loopHz = 0, loopT0 = 0, loopLast = 0, loopGap = 0, loopGapOut = 0;
 
 // ---------------------------------------------------------------- output
 static void usbWrite(const String& s) {
@@ -222,6 +222,12 @@ static void buildTel(String& s) {
   JsonObject sy = d["sys"].to<JsonObject>();
   sy["heap"] = ESP.getFreeHeap();
   sy["hz"] = loopHz;
+  sy["gap"] = loopGapOut;  // ms
+  motors::Timing ct = motors::timing();
+  JsonObject ctl = sy["ctl"].to<JsonObject>();  // motor control task
+  ctl["hz"] = ct.hz;
+  ctl["max"] = ct.maxUs;
+  ctl["gap"] = ct.gapUs;
   sy["ct"] = r1(temperatureRead());
   sy["ws"] = web::clientCount();
 
@@ -729,9 +735,12 @@ void loop() {
   uint32_t now = millis();
 
   loopCount++;
+  if (loopLast && now - loopLast > loopGap) loopGap = now - loopLast;
+  loopLast = now;
   if (now - loopT0 >= 1000) {
     loopHz = loopCount;
-    loopCount = 0;
+    loopGapOut = loopGap;
+    loopCount = loopGap = 0;
     loopT0 = now;
   }
 

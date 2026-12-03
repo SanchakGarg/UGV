@@ -23,6 +23,18 @@ static uint32_t lastCmdMs = 0, lastUs = 0, lastSenseUs = 0;
 static bool isArmed = false, isEstop = false, inFailsafe = false;
 static String estopWhy;
 
+// The control step runs in its own task (see task()); everything else calls in from the main loop.
+// One recursive mutex guards the state above, so public functions can call each other.
+static SemaphoreHandle_t lock;
+struct Guard {
+  Guard() { xSemaphoreTakeRecursive(lock, portMAX_DELAY); }
+  ~Guard() { xSemaphoreGiveRecursive(lock); }
+};
+
+// timing of the control task, reported once a second
+static uint32_t tCount = 0, tMaxUs = 0, tGapUs = 0, tT0 = 0, tLast = 0;
+static Timing tOut;
+
 // probe state
 static int probeM = -1;
 static uint32_t probeT0 = 0;
@@ -54,6 +66,7 @@ static void out(int i, float d) {
 static float clamp1(float v) { return v > 1 ? 1 : (v < -1 ? -1 : (isnan(v) ? 0 : v)); }
 
 void begin() {
+  lock = xSemaphoreCreateRecursiveMutex();
   pinMode(pins::MOTOR_EN, OUTPUT);
   writeEn(false);
   for (int i = 0; i < 4; i++) {
@@ -72,10 +85,12 @@ void begin() {
 }
 
 void applyConfig() {
+  Guard g;
   for (int i = 0; i < 8; i++) ledcChangeFrequency(i, cfg.pwmFreq, RES_BITS);
 }
 
 bool arm() {
+  Guard g;
   if (isEstop) logi("Emergency stop cleared");
   isEstop = false;
   estopWhy = "";
@@ -95,6 +110,7 @@ static void cutOutputs() {
 }
 
 void disarm() {
+  Guard g;
   if (isArmed) logi("Motors disarmed");
   isArmed = false;
   probeM = -1;
@@ -103,6 +119,7 @@ void disarm() {
 }
 
 void estop(const String& reason) {
+  Guard g;
   bool was = isEstop;
   isEstop = true;
   estopWhy = reason;
@@ -114,11 +131,13 @@ void estop(const String& reason) {
 }
 
 void stop() {
+  Guard g;
   for (int i = 0; i < 4; i++) target[i] = 0;
   lastCmdMs = millis();
 }
 
 void setTank(float l, float r) {
+  Guard g;
   l = clamp1(l);
   r = clamp1(r);
   for (int i = 0; i < 4; i++) target[i] = cfg.side[i] ? r : l;
@@ -138,22 +157,37 @@ void setDrive(float y, float x) {
 }
 
 void setRaw(const float d[4]) {
+  Guard g;
   for (int i = 0; i < 4; i++) target[i] = clamp1(d[i]);
   lastCmdMs = millis();
 }
 
-bool armed() { return isArmed; }
-bool estopped() { return isEstop; }
-const String& estopReason() { return estopWhy; }
-bool failsafe() { return inFailsafe; }
+bool armed() {
+  Guard g;
+  return isArmed;
+}
+bool estopped() {
+  Guard g;
+  return isEstop;
+}
+String estopReason() {
+  Guard g;
+  return estopWhy;
+}
+bool failsafe() {
+  Guard g;
+  return inFailsafe;
+}
 
 float totalAmps() {
+  Guard g;
   float a = 0;
   for (int i = 0; i < 4; i++) a += ampsF[i];
   return a;
 }
 
 void tel(Tel& t) {
+  Guard g;
   for (int i = 0; i < 4; i++) {
     t.target[i] = target[i];
     t.duty[i] = duty[i];
@@ -167,6 +201,7 @@ void tel(Tel& t) {
 }
 
 bool probeStart(int m, String& why) {
+  Guard g;
   if (m < 0 || m > 3) {
     why = "Motor number must be 1-4";
     return false;
@@ -194,6 +229,7 @@ bool probeStart(int m, String& why) {
 }
 
 bool probeTake(int& m, bool& ok, float& amps) {
+  Guard g;
   if (!probeDone) return false;
   probeDone = false;
   m = probeDoneM;
@@ -253,7 +289,8 @@ static void sense(uint32_t nowMs) {
   }
 }
 
-void loop() {
+static void step() {
+  Guard g;
   uint32_t nowUs = micros();
   uint32_t nowMs = millis();
   float dt = (nowUs - lastUs) / 1e6f;
@@ -287,6 +324,35 @@ void loop() {
     else if (duty[i] > t) duty[i] = fmaxf(duty[i] - step, t);
     out(i, duty[i]);
   }
+}
+
+// 1 kHz on core 1, above the main loop: Wi-Fi calls, flash writes or a slow client can stall the main loop,
+// but not the ramp, the failsafe or the over-current trip.
+static void task(void*) {
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(1));
+    uint32_t t0 = micros();
+    if (tLast && t0 - tLast > tGapUs) tGapUs = t0 - tLast;
+    tLast = t0;
+    step();
+    uint32_t us = micros() - t0;
+    if (us > tMaxUs) tMaxUs = us;
+    tCount++;
+    if (t0 - tT0 >= 1000000) {
+      Guard g;
+      tOut = {(uint16_t)tCount, (uint16_t)min(tMaxUs, 65535u), (uint16_t)min(tGapUs, 65535u)};
+      tCount = tMaxUs = tGapUs = 0;
+      tT0 = t0;
+    }
+  }
+}
+
+void start() { xTaskCreatePinnedToCore(task, "motors", 4096, nullptr, 5, nullptr, 1); }
+
+Timing timing() {
+  Guard g;
+  return tOut;
 }
 
 }  // namespace motors

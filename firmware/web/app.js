@@ -458,7 +458,9 @@ function renderTelemetry() {
   if (S.page === 'network') renderNet(t.net);
   if (S.page === 'system') {
     $('#yUp').textContent = uptime(t.up);
-    $('#yHz').textContent = `${t.sys.hz} Hz`;
+    const c = t.sys.ctl;
+    if (c) $('#yCtl').textContent = `${c.hz} Hz, step ${c.max} µs, worst gap ${(c.gap / 1000).toFixed(1)} ms`;
+    $('#yHz').textContent = t.sys.gap != null ? `${t.sys.hz} Hz, worst gap ${t.sys.gap} ms` : `${t.sys.hz} Hz`;
     $('#yHeap').textContent = `${Math.round(t.sys.heap / 1024)} kB`;
     $('#yTemp').textContent = `${fx(t.sys.ct, 1)} °C`;
   }

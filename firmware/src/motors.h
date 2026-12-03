@@ -24,9 +24,16 @@ struct Tel {
   bool failsafe;
 };
 
-void begin();
+void begin();        // outputs off, drivers disabled
+void start();        // start the 1 kHz control task (core 1)
 void applyConfig();  // PWM frequency and per-motor settings
-void loop();         // call as often as possible
+
+struct Timing {
+  uint16_t hz;     // control steps in the last second (target 1000)
+  uint16_t maxUs;  // longest step
+  uint16_t gapUs;  // longest time between two steps (1000 = on time)
+};
+Timing timing();
 
 bool arm();  // also clears a latched emergency stop
 void disarm();
@@ -39,7 +46,7 @@ void setRaw(const float d[4]);
 
 bool armed();
 bool estopped();
-const String& estopReason();
+String estopReason();
 bool failsafe();
 float totalAmps();
 void tel(Tel& t);

@@ -1,7 +1,8 @@
 // Tink: firmware for the UGV controller board (PCBcupid Glyph ESP32-S3 + 4x BTS7960 + BNO055 + INA226).
 //
-// Core 1 (this loop): motors, protocol, expansion port, Wi-Fi, LEDs, BOOT button.
-// Core 0: Wi-Fi stack, web server, and the I2C sensor task (sensors.cpp).
+// Core 1, priority 5: the motor control task, 1 kHz (motors.cpp). Ramp, failsafe, current sense, trips.
+// Core 1, priority 1 (this loop): protocol, expansion port, Wi-Fi state machine, LEDs, BOOT button.
+// Core 0: Wi-Fi stack, web server (AsyncTCP), and the I2C sensor task (sensors.cpp).
 
 #include <Arduino.h>
 
@@ -67,11 +68,11 @@ void setup() {
   leds::begin();
   net::begin();
   web::begin();
+  motors::start();
   bootMs = millis();
 }
 
 void loop() {
-  motors::loop();
   comms::loop();
   port::loop();
   net::loop();
@@ -98,5 +99,5 @@ void loop() {
   ls.right = nr ? r / nr : 0;
   leds::loop(ls);
 
-  delay(1);  // ~1 kHz control loop; lets the idle task run
+  delay(1);  // lets the idle task run; motor control does not depend on this loop
 }
