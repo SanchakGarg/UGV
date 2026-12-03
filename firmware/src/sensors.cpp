@@ -43,11 +43,31 @@ namespace bno {
 constexpr uint8_t CHIP_ID = 0x00, PAGE_ID = 0x07, DATA = 0x08, UNIT_SEL = 0x3B, OPR_MODE = 0x3D, PWR_MODE = 0x3E,
                   SYS_TRIGGER = 0x3F, AXIS_MAP = 0x41, AXIS_SIGN = 0x42, OFFSETS = 0x55;
 constexpr uint8_t MODE_CONFIG = 0x00, MODE_NDOF = 0x0C;
-// Placement P0..P7 from the datasheet (section 3.4): AXIS_MAP_CONFIG and AXIS_MAP_SIGN values.
-constexpr uint8_t MAP_CFG[8] = {0x21, 0x24, 0x24, 0x21, 0x24, 0x21, 0x21, 0x24};
-constexpr uint8_t MAP_SIGN[8] = {0x04, 0x00, 0x06, 0x02, 0x03, 0x01, 0x07, 0x05};
 constexpr size_t OFS_LEN = 22;
 }  // namespace bno
+
+// BNO055 axis remap (datasheet 3.4) from the mounting: the chip turned `rot` degrees counterclockwise about Z (seen
+// from above), and upside down (turned over about X) when z < 0. AXIS_MAP_CONFIG picks the chip axis for each output
+// axis (0 = X, 1 = Y, 2 = Z; bits 1-0 X, 3-2 Y, 5-4 Z); AXIS_MAP_SIGN negates it (bit 2 X, bit 1 Y, bit 0 Z).
+// rot 0, z up gives 0x24 / 0x00, the chip's default.
+static void axisRemap(uint16_t rot, int8_t z, uint8_t& mapCfg, uint8_t& mapSign) {
+  struct Ax {
+    uint8_t a;
+    bool neg;
+  } x, y, zz = {2, z < 0};
+  switch ((rot / 90) % 4) {
+    case 1: x = {1, true}, y = {0, false}; break;   // board X = -chip Y, board Y = chip X
+    case 2: x = {0, true}, y = {1, true}; break;    // board X = -chip X, board Y = -chip Y
+    case 3: x = {1, false}, y = {0, true}; break;   // board X = chip Y,  board Y = -chip X
+    default: x = {0, false}, y = {1, false}; break;
+  }
+  if (z < 0) {  // upside down: chip Y and Z point the other way
+    if (x.a == 1) x.neg = !x.neg;
+    if (y.a == 1) y.neg = !y.neg;
+  }
+  mapCfg = x.a | (y.a << 2) | (zz.a << 4);
+  mapSign = (x.neg << 2) | (y.neg << 1) | zz.neg;
+}
 
 static uint8_t imuAddr = 0;
 static uint32_t imuNextTry = 0;
@@ -84,9 +104,10 @@ static bool imuInit() {
   wr8(addr, bno::PAGE_ID, 0);
   wr8(addr, bno::SYS_TRIGGER, 0x00);
   wr8(addr, bno::UNIT_SEL, 0x00);  // m/s^2, deg/s, degrees, Celsius, Windows orientation
-  uint8_t p = cfg.imuMap & 7;
-  wr8(addr, bno::AXIS_MAP, bno::MAP_CFG[p]);
-  wr8(addr, bno::AXIS_SIGN, bno::MAP_SIGN[p]);
+  uint8_t mapCfg, mapSign;
+  axisRemap(cfg.imuRot, cfg.imuZ, mapCfg, mapSign);
+  wr8(addr, bno::AXIS_MAP, mapCfg);
+  wr8(addr, bno::AXIS_SIGN, mapSign);
 
   uint8_t ofs[bno::OFS_LEN];
   bool stored = loadCal(ofs);

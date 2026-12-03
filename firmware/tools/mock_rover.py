@@ -27,7 +27,7 @@ cfg = {
             "apv": 28.9, "trip": 25, "fault_v": 1.3, "deadband": 0.02},
     "port": {"mode": "uart", "baud": 115200, "can_kbps": 500, "i2c_addr": 66, "can_cmd": 256, "can_tel": 384, "tel_hz": 10},
     "io35": "off",
-    "imu": {"en": True, "map": 1},
+    "imu": {"en": True, "rot": 0, "z": 1},
     "pwr": {"en": True, "addr": 64, "shunt": 0.1, "vmin": 9.9, "vmax": 12.6},
     "led": {"n": [16, 16], "br": 60, "fx": "status", "color": "#ff8a00"},
 }

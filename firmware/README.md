@@ -461,7 +461,8 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `port.tel_hz` | 10 | CAN telemetry sets per second (0-50) |
 | `io35` | `off` | GPIO35: `off`, `in`, `out` |
 | `imu.en` | true | Use the BNO055 |
-| `imu.map` | 1 | BNO055 placement P0-P7 (datasheet section 3.4) |
+| `imu.rot` | 0 | IMU mounting: rotation about Z in 90° steps (0, 90, 180, 270; counterclockwise seen from above) |
+| `imu.z` | 1 | 1 = chip facing up, -1 = mounted upside down |
 | `pwr.en` | true | Use the INA226 |
 | `pwr.addr` | 64 (0x40) | INA226 address (the board also searches 0x40-0x4F) |
 | `pwr.shunt` | 0.1 | INA226 shunt resistance, ohms |
@@ -504,8 +505,10 @@ with that shunt. For the whole rover, replace it with a low-value shunt (2 milli
 
 ### IMU (BNO055)
 
-- **Placement:** set `imu.map` (Sensors page) to the BNO055's mounting position, P0-P7 from datasheet section 3.4,
-  until the 3D rover moves the way the real one does. P1 is the default.
+- **Mounting:** on the Sensors page, set *IMU rotation* (0°, 90° left, 180°, 90° right) and *IMU facing* (+Z up
+  or −Z upside down) until the 3D rover turns, rolls and pitches the same way as the real one. Try rotation first:
+  turn the rover left and the heading should follow; then tilt its nose up and check pitch. The firmware turns the
+  two settings into the BNO055's axis-remap registers. From the CLI: `set {"imu":{"rot":90,"z":-1}}`.
 - **Calibration:** the rings on the Sensors page show system, gyro, accel and mag, 0-3. Leave the rover still for the
   gyro, tilt it through a few positions for the accelerometer, and move it in a figure eight for the magnetometer.
   When all four read 3, press **Save calibration**: it's restored at every boot. **Forget saved** erases it.
@@ -608,7 +611,7 @@ The firmware builds without warnings and the interface has been checked against 
 haven't run on a real board yet:
 
 - **The current scale** (`mot.apv` 28.9) comes from the BTS7960's typical ratio. Calibrate it as above.
-- **The BNO055 placement** default (P1) is a guess; check it against the real board.
+- **The IMU mounting** default (0°, facing up) is a guess; set rotation and facing against the real board.
 - **Web Serial over the Glyph's USB.** If the board resets when the page opens the port, that's the USB-Serial/JTAG
   reacting to the DTR/RTS lines.
 - **I2C slave timing** with a real master. The status block is prepared in advance, so reads don't wait on the main

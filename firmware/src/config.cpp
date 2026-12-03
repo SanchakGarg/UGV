@@ -87,7 +87,8 @@ void cfgToJson(JsonObject o, bool secrets) {
 
   JsonObject imu = o["imu"].to<JsonObject>();
   imu["en"] = cfg.imuEn;
-  imu["map"] = cfg.imuMap;
+  imu["rot"] = cfg.imuRot;
+  imu["z"] = cfg.imuZ;
 
   JsonObject pw = o["pwr"].to<JsonObject>();
   pw["en"] = cfg.pwrEn;
@@ -238,7 +239,21 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
   JsonObjectConst imu = p["imu"];
   if (!imu.isNull()) {
     if (takeBool(imu["en"], cfg.imuEn)) ch |= CH_IMU;
-    if (takeNum(imu["map"], cfg.imuMap, 0, 7)) ch |= CH_IMU;
+    if (imu["rot"].is<int>()) {  // any angle, snapped to the nearest 90 degrees
+      int r = ((imu["rot"].as<int>() % 360) + 360) % 360;
+      uint16_t nr = ((r + 45) / 90 % 4) * 90;
+      if (nr != cfg.imuRot) {
+        cfg.imuRot = nr;
+        ch |= CH_IMU;
+      }
+    }
+    if (imu["z"].is<int>()) {
+      int8_t nz = imu["z"].as<int>() < 0 ? -1 : 1;
+      if (nz != cfg.imuZ) {
+        cfg.imuZ = nz;
+        ch |= CH_IMU;
+      }
+    }
   }
 
   JsonObjectConst pw = p["pwr"];

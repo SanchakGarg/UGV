@@ -51,7 +51,8 @@ struct Config {
 
   // IMU (BNO055)
   bool imuEn = true;
-  uint8_t imuMap = 1;  // BNO055 placement P0..P7 (datasheet section 3.4)
+  uint16_t imuRot = 0;  // IMU mounting: rotation about Z, 0 / 90 / 180 / 270 degrees counterclockwise from above
+  int8_t imuZ = 1;      // 1 = chip facing up, -1 = mounted upside down
 
   // Power monitor (INA226)
   bool pwrEn = true;

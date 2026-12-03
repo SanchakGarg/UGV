@@ -265,10 +265,13 @@
       <h3>Sensor settings</h3>
       <div class="form-grid">
         <label class="field check"><input type="checkbox" data-cfg="imu.en"><span>Use the IMU</span></label>
-        <label class="field"><span>IMU mounting (BNO055 placement)</span>
-          <select data-cfg="imu.map" data-type="int">
-            <option value="0">P0</option><option value="1">P1 (default)</option><option value="2">P2</option><option value="3">P3</option>
-            <option value="4">P4</option><option value="5">P5</option><option value="6">P6</option><option value="7">P7</option>
+        <label class="field"><span>IMU rotation (about Z, seen from above)</span>
+          <select data-cfg="imu.rot" data-type="int">
+            <option value="0">0°</option><option value="90">90° left</option><option value="180">180°</option><option value="270">90° right</option>
+          </select></label>
+        <label class="field"><span>IMU facing</span>
+          <select data-cfg="imu.z" data-type="int">
+            <option value="1">+Z, chip facing up</option><option value="-1">−Z, mounted upside down</option>
           </select></label>
         <label class="field check"><input type="checkbox" data-cfg="pwr.en"><span>Use the INA226</span></label>
         <label class="field"><span>INA226 address</span><input type="number" min="64" max="79" data-cfg="pwr.addr" data-type="int"></label>
