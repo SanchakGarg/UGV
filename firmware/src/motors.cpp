@@ -326,7 +326,7 @@ static void step() {
   }
 }
 
-// 1 kHz on core 1, above the main loop: Wi-Fi calls, flash writes or a slow client can stall the main loop,
+// 1 kHz on core 1, above the main loop and the Wi-Fi event task: Wi-Fi calls, flash writes or a slow client can stall the main loop,
 // but not the ramp, the failsafe or the over-current trip.
 static void task(void*) {
   TickType_t wake = xTaskGetTickCount();
@@ -348,7 +348,9 @@ static void task(void*) {
   }
 }
 
-void start() { xTaskCreatePinnedToCore(task, "motors", 4096, nullptr, 5, nullptr, 1); }
+// Priority 20: above everything else that may run on core 1 (loopTask 1, arduino_events 19).
+// Only the IPC task (24, a few µs at a time) is above it there.
+void start() { xTaskCreatePinnedToCore(task, "motors", 4096, nullptr, 20, nullptr, 1); }
 
 Timing timing() {
   Guard g;

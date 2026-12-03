@@ -549,12 +549,23 @@ The ESP32-S3 has two cores. The work is split so that nothing slow can hold up t
 
 | Task | Core | Priority | Rate | Does |
 |---|---|---|---|---|
-| `motors` | 1 | 5 | 1 kHz, fixed (`vTaskDelayUntil`) | Ramp, PWM, failsafe, current sense (500 Hz), over-current trip, fault and no-load detection, probe |
-| Arduino `loop()` | 1 | 1 | about 1 kHz | Commands from every link, telemetry, expansion port (UART / CAN / I2C), Wi-Fi state machine, LEDs, BOOT button |
+| `ipc0` / `ipc1` (system) | 0 / 1 | 24 | on demand | Cross-core calls, a few µs each |
+| `wifi` (system) | 0 | 23 | on demand | Wi-Fi driver |
+| `esp_timer` (system) | 0 | 22 | on demand | High-resolution timer callbacks |
+| `sys_evt` (system) | 0 | 20 | on demand | ESP-IDF event loop |
+| **`motors`** | **1** | **20** | **1 kHz, fixed (`vTaskDelayUntil`)** | **Ramp, PWM, failsafe, current sense (500 Hz), over-current trip, fault and no-load detection, probe** |
+| `arduino_events` (system) | 1 | 19 | on demand | Wi-Fi event callbacks (connected, got IP...) |
+| `tiT` (system) | 0 | 18 | on demand | TCP/IP stack (lwIP) |
+| `async_tcp` | 0 | 10 | on demand | Web server and WebSocket (pinned to core 0 in `platformio.ini`) |
 | `sensors` | 0 | 2 | IMU 50 Hz, INA226 20 Hz | All I2C traffic, so a slow or missing sensor never blocks anything else |
-| Wi-Fi, `async_tcp` | 0 | system | on demand | Wi-Fi stack, web server and WebSocket |
+| `loopTask` (Arduino `loop()`) | 1 | 1 | about 1 kHz | Commands from every link, telemetry, expansion port (UART / CAN / I2C), Wi-Fi state machine, LEDs, BOOT button |
+| `mdns`, `Tmr Svc` (system) | 0 / either | 1 | on demand | mDNS responder, FreeRTOS software timers |
+| `IDLE0` / `IDLE1` | 0 / 1 | 0 | when nothing else runs | |
 
-- **Motor control runs on its own.** It preempts the main loop, so a stall there doesn't touch it. Stalls come from
+Core 1 is kept for the rover: only the motor task, the main loop and short system tasks run there. Everything that
+talks to the network runs on core 0. Interrupts (PWM, ADC, USB, UART, CAN, I2C) run above all tasks but are short.
+
+- **Motor control runs on its own.** It preempts the main loop and the Wi-Fi event task, so a stall there doesn't touch it. Stalls come from
   things like starting the hotspot (about 100 ms), saving settings to flash, or a slow client. The failsafe, ramp and
   trip keep running through them.
 - **Commands cross tasks safely.** The web server only puts incoming messages in a queue (32 deep); the main loop
