@@ -1,0 +1,51 @@
+// Four BTS7960 (IBT-2) half-bridge pairs: PWM, ramping, failsafe, current sense, trips and the probe test.
+#pragma once
+#include <Arduino.h>
+
+namespace motors {
+
+enum Status : uint8_t {
+  ST_OFF = 0,  // disabled in settings
+  ST_IDLE,     // enabled, not driving
+  ST_RUN,      // driving and drawing current
+  ST_OPEN,     // driving but no current: driver or motor not connected
+  ST_FAULT,    // IS pin at fault level: BTS7960 latched a fault or overload
+  ST_PROBE,    // probe test running
+};
+
+struct Tel {
+  float target[4];  // requested duty, -1..1
+  float duty[4];    // duty actually applied after ramp and limits
+  float amps[4];
+  float isV[4];  // volts at the ADC pin
+  uint8_t st[4];
+  bool armed;
+  bool estop;
+  bool failsafe;
+};
+
+void begin();
+void applyConfig();  // PWM frequency and per-motor settings
+void loop();         // call as often as possible
+
+bool arm();  // also clears a latched emergency stop
+void disarm();
+void estop(const String& reason);  // disarm and latch until arm()
+void stop();                       // zero all targets, stay armed
+
+void setDrive(float throttle, float turn);  // arcade mix
+void setTank(float left, float right);
+void setRaw(const float d[4]);
+
+bool armed();
+bool estopped();
+const String& estopReason();
+bool failsafe();
+float totalAmps();
+void tel(Tel& t);
+
+// Probe: briefly drive one motor at low duty and check that current flows.
+bool probeStart(int m, String& why);
+bool probeTake(int& m, bool& ok, float& amps);  // true once when a probe has finished
+
+}  // namespace motors

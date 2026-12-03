@@ -1,0 +1,100 @@
+// Settings that survive a reboot. Stored as one JSON document in NVS (Preferences namespace "tink").
+#pragma once
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <vector>
+
+enum class PortMode : uint8_t { Off, Uart, Can, I2c };
+enum class IoMode : uint8_t { Off, In, Out };
+enum class LedFx : uint8_t { Off, Status, Solid, Rainbow, Scanner, Drive };
+
+struct WifiNet {
+  String ssid;
+  String pass;
+};
+
+struct Config {
+  String name = "tink";  // hostname and mDNS name (tink.local)
+
+  // Wi-Fi: saved networks are tried strongest-first; if none connects, the board hosts its own network.
+  std::vector<WifiNet> nets;
+  String apSsid = "Tink";
+  String apPass = "";  // empty = open network
+  uint16_t staTimeoutS = 12;
+
+  // Control
+  String ctrlSrc = "any";      // any | web | usb | uart | can | i2c : who may drive
+  uint16_t cmdTimeoutMs = 500;  // no command for this long = stop (failsafe)
+  float maxDuty = 1.0f;         // 0..1 cap on every motor
+  float ramp = 4.0f;            // duty change per second (4 = 0 -> full in 250 ms)
+  float turnGain = 0.7f;        // arcade mixing: how hard "turn" pulls the sides apart
+
+  // Motors (index 0..3 = M1..M4)
+  uint32_t pwmFreq = 20000;
+  bool inv[4] = {false, false, false, false};
+  uint8_t side[4] = {0, 1, 0, 1};  // 0 = left, 1 = right (M1/M3 left, M2/M4 right)
+  bool motEn[4] = {true, true, true, true};
+  float ampsPerVolt = 28.9f;  // motor amps per volt at the ESP32 ADC (see README: calibrating current)
+  float tripAmps = 25.0f;     // per motor; above this for 150 ms = emergency stop
+  float faultVolts = 1.30f;   // ADC volts that mean the BTS7960 has latched a fault / overload
+  float deadband = 0.02f;
+
+  // Expansion port J6 (GPIO17/18) and the spare GPIO35
+  PortMode portMode = PortMode::Uart;
+  uint32_t uartBaud = 115200;
+  uint16_t canKbps = 500;
+  uint8_t i2cAddr = 0x42;
+  uint16_t canCmdId = 0x100;
+  uint16_t canTelId = 0x180;
+  uint8_t canTelHz = 10;
+  IoMode io35 = IoMode::Off;
+
+  // IMU (BNO055)
+  bool imuEn = true;
+  uint8_t imuMap = 1;  // BNO055 placement P0..P7 (datasheet section 3.4)
+
+  // Power monitor (INA226)
+  bool pwrEn = true;
+  uint8_t inaAddr = 0x40;
+  float shuntOhm = 0.1f;  // stock INA226 modules carry R100 (0.1 ohm)
+  float battMin = 9.9f;   // 3S Li-ion/LiPo empty
+  float battMax = 12.6f;  // 3S full
+
+  // NeoPixels on J8
+  uint16_t ledN[2] = {16, 16};
+  uint8_t ledBr = 60;
+  LedFx ledFx = LedFx::Status;
+  uint32_t ledColor = 0xFF8A00;
+};
+
+// Bits returned by cfgPatch(): which subsystems have to re-apply their settings.
+enum : uint32_t {
+  CH_NAME = 1 << 0,
+  CH_WIFI = 1 << 1,
+  CH_CTRL = 1 << 2,
+  CH_MOTOR = 1 << 3,
+  CH_PORT = 1 << 4,
+  CH_IO = 1 << 5,
+  CH_IMU = 1 << 6,
+  CH_PWR = 1 << 7,
+  CH_LED = 1 << 8,
+};
+
+extern Config cfg;
+
+void cfgLoad();
+void cfgSave();
+void cfgReset();
+// Writes the settings. Secrets (Wi-Fi passwords) only when secrets = true (storage, never clients).
+void cfgToJson(JsonObject o, bool secrets);
+// Applies a partial document; returns CH_* bits for what changed.
+uint32_t cfgPatch(JsonObjectConst p, bool secrets = false);
+
+// Saved Wi-Fi list helpers
+void cfgRememberNet(const String& ssid, const String& pass);  // adds or moves to the front
+bool cfgForgetNet(const String& ssid);
+
+const char* portModeName(PortMode m);
+bool portModeFromName(const char* s, PortMode& out);
+const char* ioModeName(IoMode m);
+const char* ledFxName(LedFx f);

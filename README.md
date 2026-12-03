@@ -275,6 +275,15 @@ The ESP32-S3-DevKitC-1 symbol, footprint and STEP model (SnapEDA) are installed 
 symbol are embedded in the board and schematic, so the project opens without that library. Only the DevKit's 3D model
 needs it.
 
+## Firmware
+
+[`firmware/`](firmware/README.md) is PlatformIO firmware for the Glyph S3 controller. It drives the four motors with
+ramping, a failsafe and over-current trips, reads the BNO055 and INA226, and runs the NeoPixel strips. The rover
+serves a web interface for teleoperation, live motor current and H-bridge state, battery, and a 3D view of the IMU.
+The same JSON protocol works over Wi-Fi, USB and a UART on J6, and J6's CAN pins can also be switched to CAN or an
+I2C slave. It joins `HomeHub` by default and hosts its own `Tink` network when it can't. See
+[`firmware/README.md`](firmware/README.md).
+
 ## Simulation
 
 [`simulation/`](simulation/README.md) is an Isaac Sim 6.2 simulation of the UGV in a procedural city. The robot

@@ -1,0 +1,3 @@
+.pio/
+src/web_assets.h
+compile_commands.json

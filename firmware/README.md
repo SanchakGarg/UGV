@@ -1,0 +1,571 @@
+# Tink firmware
+
+PlatformIO firmware for the **UGV Controller, Glyph S3** board
+([`circuits/UGV_Controller_Glyph`](../circuits/UGV_Controller_Glyph)). It drives the four BTS7960 motor drivers,
+reads the BNO055 IMU and the INA226 power monitor, runs the NeoPixel strips, and serves a web interface for
+driving and setting up the rover.
+
+- **One protocol, many links.** Newline-delimited JSON (and a text command line) works the same over Wi-Fi
+  (WebSocket), the Glyph's USB-C, and a UART on the expansion port. CAN and I2C get a compact binary version.
+- **Web interface on the board.** Open the rover's address in a browser to see motor current, H-bridge state,
+  battery, a 3D view of the IMU orientation, and to drive it with a touch pad, the keyboard or a gamepad.
+- **Wi-Fi with a fallback.** It joins `HomeHub` by default. If no saved network is in range it hosts its own open
+  network called `Tink`. You can scan for and join other networks from the interface.
+- **USB without Wi-Fi.** The same interface can connect over USB (Web Serial) instead of an IP address.
+
+## Contents
+
+- [Build and flash](#build-and-flash)
+- [Connecting to the rover](#connecting-to-the-rover)
+- [The BOOT button](#the-boot-button)
+- [The web interface](#the-web-interface)
+- [Safety](#safety)
+- [Expansion port J6](#expansion-port-j6)
+- [JSON protocol](#json-protocol)
+- [Text commands (CLI)](#text-commands-cli)
+- [HTTP API](#http-api)
+- [CAN protocol](#can-protocol)
+- [I2C slave protocol](#i2c-slave-protocol)
+- [Settings](#settings)
+- [Calibration](#calibration)
+- [LEDs](#leds)
+- [Working on the interface without hardware](#working-on-the-interface-without-hardware)
+- [Code layout](#code-layout)
+- [Not yet tested on hardware](#not-yet-tested-on-hardware)
+
+## Build and flash
+
+You need [PlatformIO](https://platformio.org) (the VS Code extension or `pip install platformio`).
+
+```sh
+cd firmware
+pio run                     # build
+pio run -t upload           # build and flash over the Glyph's USB-C
+pio device monitor          # serial console, 115200
+```
+
+- **The web interface is part of the firmware.** Before every build, `tools/embed_web.py` gzips `web/` into
+  `src/web_assets.h`. Flashing the firmware also updates the interface; there's no separate filesystem upload.
+- **Flash layout:** 4 MB with `min_spiffs.csv` (1.9 MB app slots), so it boots on 4 MB and 8 MB Glyph modules. The
+  build uses about 54 % of the slot.
+- **If the upload can't find the board:** hold BOOT, tap RESET, release BOOT, then upload again. That puts the
+  ESP32-S3 into its ROM download mode. Tap RESET once more afterwards to start the new firmware.
+- **USB is the native USB-Serial/JTAG** (`ARDUINO_USB_CDC_ON_BOOT=1`). UART0 (GPIO43/44) drives M4, so don't use it
+  as a console.
+
+## Connecting to the rover
+
+### Wi-Fi
+
+At power-up the board:
+
+1. Scans, then tries its saved networks, strongest signal first. The default list holds `HomeHub` (set in
+   `setDefaults()` in `src/config.cpp`). Each attempt gives up after 12 s, or after 3 s on a wrong password or a
+   missing network.
+2. If none of them joins, it hosts its own network, **`Tink`**, open by default. Join it and open
+   **http://192.168.4.1**. Phones usually pop the interface up on their own (captive portal).
+3. While it hosts `Tink`, it looks for its saved networks again every minute, as long as nobody is connected to the
+   hotspot.
+
+On a network, the board is at **http://tink.local** (mDNS; the name follows the `name` setting). The USB console
+also prints the address:
+
+```
+[i] Joined "HomeHub": http://192.168.1.42 or http://tink.local
+```
+
+Some Android phones don't resolve `.local` names: use the IP address there. The **Network** page shows it too.
+
+- **Joining another network:** Network page, then **Scan**, pick a network, enter the password, **Join**. A network
+  is saved only after it actually joins, so a wrong password is never stored. Up to 8 networks are kept, most
+  recently joined first. **Forget** removes one.
+- **Joining from the hotspot:** after it joins, the board keeps `Tink` up until nobody has been on it for 20 s, so the
+  page has time to show you the new address.
+- **Lost connection:** it reconnects on its own. After 15 s without the network it scans again, and falls back to
+  the hotspot if nothing is in range.
+- **Hotspot name and password:** Network page, *Hotspot and name*. An empty password means an open network; WPA2
+  needs at least 8 characters.
+- **Passwords stay on the board.** They're stored in NVS and never sent to a client; the interface only sees whether
+  a network has one.
+
+### USB (no Wi-Fi needed)
+
+Plug the Glyph's USB-C into a computer and open the interface **from a file or localhost**, in Chrome or Edge:
+
+```sh
+open firmware/web/index.html                # macOS; or double-click it
+# or serve it:  python3 -m http.server -d firmware/web 8000  and open http://localhost:8000
+```
+
+In the connect dialog, under **USB cable**, press **Choose serial port** and pick the board. Browsers only allow Web Serial on secure pages,
+so this doesn't work from the page the rover serves over plain `http://`. The same local page also connects over
+Wi-Fi: type the rover's address (`tink.local`, an IP, or `192.168.4.1`) into the connect dialog.
+
+### From your own code
+
+Any of the links take the same JSON. Over USB with Python:
+
+```python
+import json, serial  # pip install pyserial
+
+s = serial.Serial("/dev/cu.usbmodem1101", 115200, timeout=1)  # COMx on Windows, /dev/ttyACM0 on Linux
+s.write(b'{"t":"hello","stream":10}\n')                        # telemetry at 10 Hz
+s.write(b'{"t":"arm"}\n')
+s.write(b'{"t":"drive","y":0.3,"x":0}\n')                      # repeat at least every 0.5 s to keep moving
+for line in s:
+    m = json.loads(line)
+    if m["t"] == "tel":
+        print(m["pw"].get("v"), "V", m["m"]["a"], "A")
+```
+
+Over Wi-Fi, open a WebSocket to `ws://tink.local/ws` and send the same objects, one per message.
+
+## The BOOT button
+
+The BOOT button (GPIO0) does three things while the firmware runs:
+
+| Gesture | What happens |
+|---|---|
+| Tap RESET, then press BOOT within 2 s (LEDs show white) | Hosts the `Tink` network instead of joining Wi-Fi. If nobody joins it, the board goes back to its saved networks after a minute |
+| Hold BOOT for 3 s, any time | Hosts `Tink` as well. If the board is on a network it stays on it, and the hotspot stays up for at least 10 minutes |
+| Short press (under 1 s) | Emergency stop |
+
+Holding BOOT *while* you reset or power up starts the ESP32-S3's ROM download mode, where no firmware runs. That's
+why the setup gesture is "reset first, then press". You can also start the hotspot from the Network page, the CLI
+(`wifi hotspot`) or JSON (`{"t":"ap"}`).
+
+## The web interface
+
+| Page | What's on it |
+|---|---|
+| **Overview** | Arm state, battery, total current, each motor's duty and current, the rover in 3D (live IMU), Wi-Fi and links |
+| **Drive** | Teleoperation: touch pad, keyboard, gamepad; arcade or tank mixing; speed limit; live 3D attitude |
+| **Motors** | One card per motor: current and duty charts, H-bridge status, invert, left/right side, enable, test slider, probe. Driving and driver settings: speed cap, ramp, turn gain, failsafe timeout, PWM frequency, trip current, current scale |
+| **Sensors** | 3D orientation, Euler angles, BNO055 calibration rings, gyro / linear acceleration / magnetometer charts, battery and power, sensor settings |
+| **Ports** | Who may drive, expansion port mode (off / UART / CAN / I2C) and its settings, GPIO35, CAN monitor and sender, I2C bus scan |
+| **Lights** | NeoPixel effect, colour, brightness and pixel counts for both strips |
+| **Network** | Connection, saved networks, scan and join, hotspot name and password, device name |
+| **System** | Firmware and chip details, console with the board's log and the text CLI, reboot, factory reset |
+
+**Driving**
+
+- **Arm:** press and hold the arm button in the header for 0.7 s. Tap it again to disarm.
+- **Stop:** the red **STOP** button, **Space**, or the gamepad's **B** / circle. All of them latch an emergency stop that
+  stays until you arm again.
+- **Keys:** W A S D or the arrow keys. Hold **Shift** for half speed. In tank mode, W/S drive the left side and the
+  up/down arrows the right side.
+- **Gamepad:** left stick throttle, right stick turn (or the left stick alone). In tank mode, one stick per side.
+- **Speed limit:** the slider on the Drive page scales everything you send. It's kept in the browser. The board's own
+  cap is `ctrl.max` on the Motors page.
+- The page sends commands at 20 Hz while you drive and stops sending when you let go. The board stops the motors on
+  its own if commands stop arriving (see [Safety](#safety)).
+
+Every open interface shows the same settings: a change made on one is pushed to all of them.
+
+## Safety
+
+- **Disarmed at power-up.** R2 holds `MOTOR_EN` (GPIO8) low while the ESP32 boots, and the firmware keeps it low
+  until you arm. GPIO43 toggles with the boot log while the drivers are still disabled.
+- **Failsafe:** while armed, if no drive command arrives for `ctrl.timeout` ms (500 by default), every motor is
+  brought to zero. The board stays armed and the status LEDs blink amber. Anything that drives the rover has to
+  repeat its command faster than that.
+- **Ramp:** duty changes by at most `ctrl.ramp` per second (4 = zero to full in 250 ms).
+- **Over-current:** a motor above `mot.trip` amps (25 A) for 150 ms triggers an emergency stop, with the motor and
+  current as the reason.
+- **Emergency stop:** cuts every output, pulls `MOTOR_EN` low and stays latched until someone arms. The reason is
+  shown in the interface and in `status`.
+- **Who may drive:** `ctrl.src` limits motion commands to one link (`web`, `usb`, `uart`, `can` or `i2c`; `any` by
+  default). Stop and disarm are always accepted from every link. HTTP counts as `web`.
+- **Driver state per motor:** `off` (disabled in settings), `idle`, `running`, `no load` (duty of 25 % or more but
+  under 0.1 A for 500 ms, so the motor is probably unplugged), `FAULT` (the BTS7960's IS pin reports a latched fault)
+  and `probing`.
+- **Probe** sends one motor a 25 % pulse for 300 ms and reports whether it drew current. It works while disarmed and
+  briefly enables the drivers, so **lift the wheels** first. It refuses while the motors are moving or an emergency
+  stop is latched.
+
+## Expansion port J6
+
+| J6 pin | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Signal | 5V | 3V3 | GND | SDA | SCL | CAN_TX (GPIO17) | CAN_RX (GPIO18) | GPIO35 |
+
+Pins 4 and 5 are the board's own I2C bus (the ESP32 is the master there, with the BNO055 and INA226). Pins 6 and 7
+are a general-purpose port that you switch between four modes, from the Ports page, the CLI (`port ...`) or JSON
+(`{"t":"cfg","set":{"port":{"mode":"can"}}}`):
+
+| Mode | Pin 6 (GPIO17) | Pin 7 (GPIO18) | What it speaks |
+|---|---|---|---|
+| `uart` (default) | TX | RX | The JSON protocol and the text CLI, 115200 8N1 by default |
+| `can` | TX to transceiver | RX from transceiver | [CAN protocol](#can-protocol), plus a monitor and sender in the interface |
+| `i2c` | SDA | SCL | [I2C slave](#i2c-slave-protocol) at 0x42, for an external master |
+| `off` | input | input | Nothing |
+
+- **3.3 V logic** on every pin. For CAN add a 3.3 V transceiver such as an **SN65HVD230**; a TJA1050 module puts 5 V
+  on RX. Without a transceiver the port shows "errors (no transceiver?)".
+- **UART** is the simplest link to a companion computer: J6 pin 6 to its RX, pin 7 to its TX, and GND. On a Jetson
+  Orin Nano that's pins 8 (TX) and 10 (RX) of the 40-pin header.
+- **Switching over the UART itself works:** `port can 500` replies on the UART first, then the port changes. To come
+  back, use USB or Wi-Fi.
+- **The I2C slave** needs pull-ups on the external bus (4.7k to 3.3 V) if the master doesn't provide them.
+- **The setting is saved** and the port comes up in the same mode after a reboot.
+
+**GPIO35** (J6 pin 8) can be an input with a pull-up (its level shows in telemetry as `io`) or an output you set from
+the Ports page, `io 0` / `io 1`, or `{"t":"io","v":1}`.
+
+## JSON protocol
+
+One JSON object per line (per message on the WebSocket). Every object has a `t` (type).
+
+**Links.** USB and UART start in text mode, for a person on a terminal. The first line that starts with `{` switches
+that link to JSON: from then on replies, the log and setting changes arrive as JSON. Send `hello` to start telemetry.
+A plain text line switches the link back to text. The WebSocket is always JSON.
+
+### Commands
+
+| Command | Fields | Reply |
+|---|---|---|
+| `hello` | `stream`: telemetry Hz, 0-50 (default 20) | `info`, then the recent log and telemetry |
+| `stream` | `hz`: 0-50 | `ack` |
+| `ping` | `id`: anything | `pong` with the same `id` |
+| `arm` | | `ack`. Also clears an emergency stop |
+| `disarm` | | `ack` |
+| `stop` | | none. Sets every motor's target to zero, stays armed |
+| `estop` | | `ack` |
+| `drive` | `y`: throttle, `x`: turn, each -1..1 | none. Arcade mix to left and right sides |
+| `tank` | `l`, `r`: -1..1 | none |
+| `motors` | `d`: `[m1, m2, m3, m4]`, each -1..1 | none |
+| `probe` | `m`: motor 0-3 | `probe` when done, or a failed `ack` |
+| `cfg` | | `cfg` with all settings |
+| `cfg` | `set`: partial settings object | `cfg`, sent to every link |
+| `wifi_scan` | | `ack`, then `wifi_scan` |
+| `wifi_connect` | `ssid`, `pass` (empty for a saved network) | `ack`; the result arrives in the log |
+| `wifi_forget` | `ssid` | `cfg` |
+| `ap` | | `ack`. Hosts the hotspot |
+| `i2c_scan` | | `i2c_scan` |
+| `can_send` | `id`, `ext` (29-bit, default false), `data`: `"01 02 0A"` or `[1, 2, 10]` | `ack` |
+| `io` | `v`: 0 or 1 | `ack` |
+| `imu` | `op`: `save`, `clear` or `reset` | `ack` |
+| `reboot` | | `ack`, restarts |
+| `factory` | | `ack`, erases settings and IMU calibration, restarts |
+| `cli` | `line`: a [text command](#text-commands-cli) | `cli` with `out`, the text it printed |
+
+Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ctrl.src` doesn't allow get a failed
+`ack` (at most once a second) and are ignored.
+
+### Messages from the board
+
+| `t` | Contents |
+|---|---|
+| `info` | `fw`, `board`, `chip`, `rev`, `mac`, `flash`, `built`, `link`, `cfg` |
+| `tel` | Telemetry, below |
+| `cfg` | `cfg`: all settings ([Settings](#settings)) |
+| `ack` | `of`: the command, `ok`, and `msg` when there's something to say |
+| `log` | `l`: `i`, `w` or `e`; `ms`: uptime; `msg` |
+| `probe` | `m`, `ok`, `amps` (peak) |
+| `wifi_scan` | `nets`: `[{ssid, rssi, ch, lock, saved}]`, strongest first |
+| `i2c_scan` | `found`: 7-bit addresses on the board's I2C bus |
+| `can` | `f`: `[{id, x, tx, d}]`, frames seen or sent on the CAN port (`x` 29-bit, `tx` sent by us, `d` hex) |
+| `pong`, `cli` | See above |
+
+### Telemetry
+
+```jsonc
+{
+  "t": "tel", "up": 81234,                // ms since boot
+  "arm": true, "es": false,               // armed; emergency stop (then "why" holds the reason)
+  "fs": false,                            // failsafe: armed but no recent command
+  "src": "web", "lock": "any",            // link that last drove, and who may drive
+  "m": {
+    "t": [0.4, 0.4, 0.4, 0.4],            // targets, -1..1
+    "d": [0.38, 0.38, 0.38, 0.38],        // duty actually applied (after ramp and cap)
+    "a": [2.1, 2.3, 1.9, 2.2],            // current, A
+    "v": [0.073, 0.08, 0.066, 0.076],     // IS voltage at the ADC, V
+    "s": [2, 2, 2, 2]                     // 0 off, 1 idle, 2 running, 3 no load, 4 fault, 5 probing
+  },
+  "imu": {
+    "ok": true,
+    "q": [0.99, 0.01, -0.02, 0.1],        // quaternion w, x, y, z
+    "e": [11.5, 0.8, -1.9],               // heading, roll, pitch, degrees
+    "g": [0.1, -0.3, 0.0],                // gyro, deg/s
+    "a": [0.2, 0.3, 9.8],                 // acceleration, m/s²
+    "l": [0.01, 0.02, 0.0],               // linear acceleration (gravity removed), m/s²
+    "m": [21.4, -4.1, -40.2],             // magnetic field, µT
+    "cal": [3, 3, 2, 3],                  // calibration 0-3: system, gyro, accel, mag
+    "tc": 31, "hz": 50, "addr": 40,       // temperature °C, read rate, I2C address
+    "cs": true                            // a saved calibration exists
+  },
+  "pw": { "ok": true, "v": 11.82, "a": 8.9, "w": 105.2, "wh": 1.3, "ah": 0.11, "pct": 71 },
+  "net": { "state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local" },
+  "port": { "mode": "uart", "st": "UART 115200 baud", "rx": 120, "tx": 5400, "err": 0 },
+  "io": -1,                               // GPIO35 level, -1 when unused
+  "sys": { "heap": 201344, "hz": 998, "ct": 41.5, "ws": 1 }  // free heap, loop Hz, chip °C, web clients
+}
+```
+
+`net` also carries `ap`, `apip` and `cl` (clients) while the hotspot is up; `state` is one of `idle`, `scanning`,
+`connecting`, `online` or `hotspot`.
+
+A telemetry line is about 1.2 kB. At 115200 baud that's roughly 100 ms on the UART, so ask for 5 Hz or less there,
+or raise `port.baud`. Lines that don't fit the transmit buffer are dropped (counted in `port.err`) rather than
+slowing the control loop.
+
+## Text commands (CLI)
+
+On the USB console, the UART, or the console on the System page. Type `help` for this list.
+
+```
+status                     what the rover is doing
+arm | disarm | stop | estop
+drive <throttle> <turn>    -1..1 each, arcade mix
+tank <left> <right>        -1..1 each
+motor <1-4> <duty>         one motor, -1..1
+probe <1-4>                pulse a motor and check it draws current
+port [off|uart|can|i2c] [baud|kbit/s|addr]
+                           expansion port J6 (GPIO17/18)
+source [any|web|usb|uart|can|i2c]   who may drive
+io [in|out|off|0|1]        spare GPIO35
+wifi                       network status
+wifi scan | wifi join <ssid> [password] | wifi forget <ssid> | wifi hotspot
+i2c scan | can send <id-hex> <data-hex>
+imu save | imu clear | imu reset
+get                        all settings as JSON
+set <json>                 e.g. set {"mot":{"freq":15000}}
+stream <hz>                JSON telemetry on this link (0 = off)
+reboot | factory
+```
+
+Put names with spaces in quotes: `wifi join "My Network" secret123`. `drive`, `tank` and `motor` are subject to the
+failsafe like everything else, so the motors stop 0.5 s after the last command unless you raise `ctrl.timeout`.
+
+## HTTP API
+
+For scripts and `curl`. CORS is open (`Access-Control-Allow-Origin: *`).
+
+```sh
+curl http://tink.local/api/state                                  # latest telemetry (same as "tel")
+curl -X POST http://tink.local/api/cmd -d '{"t":"estop"}'         # one JSON command, answers 202
+curl -X POST http://tink.local/api/cmd -d '{"t":"cfg","set":{"led":{"fx":"rainbow"}}}'
+```
+
+Replies to POSTed commands aren't returned; read `/api/state`, or use the WebSocket if you need them.
+
+## CAN protocol
+
+Standard 11-bit IDs. Values are little-endian 16-bit integers. Motion values run -1000..1000 for -100..100 %.
+
+**Commands to the rover** (base `port.can_cmd`, 0x100 by default):
+
+| ID | Data | Meaning |
+|---|---|---|
+| 0x101 | throttle (int16), turn (int16) | Drive, arcade mix |
+| 0x102 | left (int16), right (int16) | Tank |
+| 0x103 | M1, M2, M3, M4 (int16 each) | Each motor directly |
+| 0x104 | one byte: 0 stop, 1 arm, 2 disarm, 3 emergency stop | Command |
+
+Send motion frames faster than the failsafe timeout (every 100 ms is comfortable). Arm with `0x104 [01]` first.
+
+**Telemetry from the rover** (base `port.can_tel`, 0x180 by default). Four frames, `port.tel_hz` sets per second
+(10 by default, 0 turns it off):
+
+| ID | Bytes 0-1 | Bytes 2-3 | Bytes 4-5 | Bytes 6-7 |
+|---|---|---|---|---|
+| 0x180 | status flags, 0 | battery mV (uint16) | battery current, 10 mA (int16) | uptime, s (uint16) |
+| 0x181 | M1 current, 10 mA | M2 current | M3 current | M4 current |
+| 0x182 | M1 duty, -1000..1000 | M2 duty | M3 duty | M4 duty |
+| 0x183 | heading, 0.01° (uint16) | roll, 0.01° (int16) | pitch, 0.01° (int16) | calibration byte, 0 |
+
+- **Status flags:** bit 0 armed, bit 1 emergency stop, bit 2 failsafe, bit 3 IMU present, bit 4 power monitor
+  present.
+- **Calibration byte:** system in bits 7-6, gyro 5-4, accel 3-2, mag 1-0 (each 0-3).
+
+Example with SocketCAN on a Linux machine: `cansend can0 104#01` arms, then `cansend can0 101#F4010000` drives at
+50 % straight ahead (0x01F4 = 500).
+
+## I2C slave protocol
+
+In `i2c` mode the board is a slave at `port.i2c_addr` (0x42) on J6 pins 6 (SDA) and 7 (SCL). Run the master at
+100 kHz.
+
+**Write** an op byte followed by its payload (same values as CAN):
+
+| Op | Payload | Meaning |
+|---|---|---|
+| 1 | throttle, turn (int16 LE each) | Drive |
+| 2 | left, right | Tank |
+| 3 | M1, M2, M3, M4 | Each motor |
+| 4 | one byte: 0 stop, 1 arm, 2 disarm, 3 emergency stop | Command |
+
+**Read** 20 bytes of status, refreshed every 50 ms:
+
+| Bytes | Contents |
+|---|---|
+| 0 | Status flags (as on CAN) |
+| 1 | 0 |
+| 2-3 | Battery mV (uint16) |
+| 4-5 | Battery current, 10 mA (int16) |
+| 6-7 | Heading, 0.01° (uint16) |
+| 8-9 / 10-11 | Roll / pitch, 0.01° (int16) |
+| 12-19 | M1-M4 current, 10 mA (int16 each) |
+
+```cpp
+// From another Arduino: arm, then drive forward at 50 %
+void send(uint8_t op, int16_t a, int16_t b) {
+  Wire.beginTransmission(0x42);
+  Wire.write(op);
+  Wire.write(a & 0xFF); Wire.write(a >> 8);
+  Wire.write(b & 0xFF); Wire.write(b >> 8);
+  Wire.endTransmission();
+}
+Wire.beginTransmission(0x42); Wire.write(4); Wire.write(1); Wire.endTransmission();  // arm
+send(1, 500, 0);  // repeat faster than the failsafe timeout
+```
+
+## Settings
+
+All settings live in one JSON document in NVS and survive reboots and firmware updates. `factory` (or **Erase
+settings** on the System page) puts them back to these defaults and also clears the saved networks and the IMU
+calibration. Change any of them with `{"t":"cfg","set":{...}}` or
+`set {...}`; you only need to send the keys you change.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | `tink` | Host name: the board answers at `<name>.local` |
+| `wifi.nets` | `HomeHub` | Saved networks (read-only here; use `wifi_connect` / `wifi_forget`) |
+| `wifi.ap_ssid` | `Tink` | Hotspot name |
+| `wifi.ap_pass` | empty (open) | Hotspot password, 8+ characters. Write-only; `ap_lock` says whether one is set |
+| `wifi.timeout` | 12 | Seconds per attempt to join a network (4-60) |
+| `ctrl.src` | `any` | Who may drive: `any`, `web`, `usb`, `uart`, `can`, `i2c` |
+| `ctrl.timeout` | 500 | Failsafe, ms without a command before the motors stop (100-5000) |
+| `ctrl.max` | 1.0 | Duty cap for every motor (0.05-1) |
+| `ctrl.ramp` | 4 | Duty change per second (0.2-50) |
+| `ctrl.turn` | 0.7 | How hard "turn" pulls the sides apart in arcade mode (0.1-1) |
+| `mot.freq` | 20000 | PWM frequency, Hz (1000-25000) |
+| `mot.inv` | `[false, false, false, false]` | Reverse a motor |
+| `mot.side` | `[0, 1, 0, 1]` | 0 left, 1 right (M1/M3 left, M2/M4 right) |
+| `mot.en` | `[true, true, true, true]` | Use a motor at all |
+| `mot.apv` | 28.9 | Current scale, amps per volt at the ADC ([Calibration](#calibration)) |
+| `mot.trip` | 25 | Over-current trip per motor, A |
+| `mot.fault_v` | 1.30 | ADC volts read as a driver fault |
+| `mot.deadband` | 0.02 | Targets below this count as zero |
+| `port.mode` | `uart` | Expansion port: `off`, `uart`, `can`, `i2c` |
+| `port.baud` | 115200 | UART baud (1200-2000000) |
+| `port.can_kbps` | 500 | 25, 50, 100, 125, 250, 500, 800 or 1000 |
+| `port.i2c_addr` | 66 (0x42) | I2C slave address (0x08-0x77) |
+| `port.can_cmd` | 256 (0x100) | CAN command base ID |
+| `port.can_tel` | 384 (0x180) | CAN telemetry base ID |
+| `port.tel_hz` | 10 | CAN telemetry sets per second (0-50) |
+| `io35` | `off` | GPIO35: `off`, `in`, `out` |
+| `imu.en` | true | Use the BNO055 |
+| `imu.map` | 1 | BNO055 placement P0-P7 (datasheet section 3.4) |
+| `pwr.en` | true | Use the INA226 |
+| `pwr.addr` | 64 (0x40) | INA226 address (the board also searches 0x40-0x4F) |
+| `pwr.shunt` | 0.1 | INA226 shunt resistance, ohms |
+| `pwr.vmin`, `pwr.vmax` | 9.9, 12.6 | Battery empty and full, for the percentage (3S Li-ion) |
+| `led.n` | `[16, 16]` | Pixels on strip 1 and strip 2 (0-300) |
+| `led.br` | 60 | Brightness (0-255) |
+| `led.fx` | `status` | `off`, `status`, `solid`, `rainbow`, `scanner`, `drive` |
+| `led.color` | `#ff8a00` | Colour for `solid` and `scanner` |
+
+The defaults themselves are in `src/config.h`, and the default network list in `setDefaults()` in
+`src/config.cpp`.
+
+## Calibration
+
+### Motor current
+
+Each BTS7960 sources a current on its IS pin proportional to the load current: about 1/8500 of it, though that ratio
+varies a lot between chips. On an IBT-2 module, R_IS and L_IS each have a 1k resistor to GND. With both joined in the
+cable that's about 500 ohms, about 490 ohms with the board's 25k divider in parallel, and the divider passes 0.6 of
+the voltage on to the ADC:
+
+```
+amps = ADC volts x 8500 / (490 x 0.6) = ADC volts x 28.9
+```
+
+To calibrate a motor, run it at a steady load, measure its real current (a clamp meter, or the INA226 with only that
+motor running), and set:
+
+```
+new mot.apv = old mot.apv x real amps / amps shown
+```
+
+The scale is shared by all four motors. The zero offset is learnt automatically while the motors are disarmed.
+
+### INA226 shunt
+
+Stock INA226 modules carry a 0.1 ohm (R100) shunt. The INA226 reads at most 81.9 mV across it, which is only **0.82 A**
+with that shunt. For the whole rover, replace it with a low-value shunt (2 milliohms reads up to 41 A) and set
+`pwr.shunt` to match (`0.002`).
+
+### IMU (BNO055)
+
+- **Placement:** set `imu.map` (Sensors page) to the BNO055's mounting position, P0-P7 from datasheet section 3.4,
+  until the 3D rover moves the way the real one does. P1 is the default.
+- **Calibration:** the rings on the Sensors page show system, gyro, accel and mag, 0-3. Leave the rover still for the
+  gyro, tilt it through a few positions for the accelerometer, and move it in a figure eight for the magnetometer.
+  When all four read 3, press **Save calibration**: it's restored at every boot. **Forget saved** erases it.
+
+## LEDs
+
+Two NeoPixel strips on J8 (GPIO36 and GPIO37), 40 frames a second.
+
+**Status** effect (the default), on both strips:
+
+| Colour | Meaning |
+|---|---|
+| Red, flashing | Emergency stop |
+| White | The 2 s after reset when BOOT starts the hotspot |
+| Amber, flashing | Armed, but no commands (failsafe) |
+| Green, brighter with speed | Armed |
+| Violet, breathing | Hosting the `Tink` hotspot |
+| Blue, breathing | On Wi-Fi (dimmer when no interface is open) |
+| Dim white, breathing | Looking for a network |
+
+**Drive** effect: strip 1 is the front (headlights, bright when armed), strip 2 the rear (tail lights, brighter when
+braking, white reversing lights). The outer quarter of each strip blinks amber as an indicator when turning, and
+everything flashes red on an emergency stop.
+
+## Working on the interface without hardware
+
+`tools/mock_rover.py` serves `web/` and answers the protocol with made-up telemetry (M4 pretends to be unplugged, so
+you can see the *no load* state):
+
+```sh
+pip install aiohttp
+python3 tools/mock_rover.py          # http://localhost:8080, then connect to localhost:8080
+```
+
+The interface is plain HTML, CSS and JavaScript with no build step: edit `web/`, reload the page. Rebuild the firmware
+to put the changes on the board.
+
+## Code layout
+
+| Path | What it does |
+|---|---|
+| `src/main.cpp` | Start-up, the main loop (about 1 kHz on core 1) and the BOOT button |
+| `src/pins.h` | Pin map, from the board's netlist |
+| `src/config.*` | Settings: defaults, JSON load / save / patch with range checks |
+| `src/motors.*` | PWM (LEDC, 20 kHz, 10-bit), ramp, failsafe, arming, current sense, fault and no-load detection, probe |
+| `src/sensors.*` | BNO055 and INA226 on a task on core 0, IMU calibration storage, I2C scan |
+| `src/comms.*` | The JSON protocol, the text CLI, telemetry, and which link gets what |
+| `src/port.*` | Expansion port: UART, CAN (TWAI), I2C slave, GPIO35 |
+| `src/net.*` | Wi-Fi: saved networks, hotspot fallback, captive DNS, mDNS, scanning |
+| `src/web.*` | HTTP server, WebSocket, the REST endpoints |
+| `src/leds.*` | NeoPixel effects |
+| `src/log.*` | Log ring buffer shared with every link |
+| `web/` | The interface: `index.html`, `style.css`, `app.js` |
+| `web/fonts/` | Barlow and Barlow Condensed (SIL Open Font License, `OFL.txt`) |
+| `tools/embed_web.py` | Build step: gzips `web/` into `src/web_assets.h` (generated, not committed) |
+| `tools/mock_rover.py` | Pretend rover for interface work |
+
+## Not yet tested on hardware
+
+The firmware builds without warnings and the interface has been checked against the mock rover, but these parts
+haven't run on a real board yet:
+
+- **The current scale** (`mot.apv` 28.9) comes from the BTS7960's typical ratio. Calibrate it as above.
+- **The BNO055 placement** default (P1) is a guess; check it against the real board.
+- **Web Serial over the Glyph's USB.** If the board resets when the page opens the port, that's the USB-Serial/JTAG
+  reacting to the DTR/RTS lines.
+- **I2C slave timing** with a real master. The status block is prepared in advance, so reads don't wait on the main
+  loop, but long master clock stretching hasn't been tried.
