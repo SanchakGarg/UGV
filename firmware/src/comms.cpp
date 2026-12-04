@@ -154,6 +154,7 @@ static void buildTel(String& s) {
   motors::Tel mt;
   motors::tel(mt);
   d["arm"] = mt.armed;
+  d["en"] = mt.en;
   d["es"] = mt.estop;
   if (mt.estop) d["why"] = motors::estopReason();
   d["fs"] = mt.failsafe;
@@ -453,7 +454,7 @@ static void textStatus(const Reply& r) {
   sensors::Imu imu;
   sensors::Power pw;
   sensors::get(imu, pw);
-  static const char* ST[] = {"off", "idle", "running", "no load", "FAULT", "probing"};
+  static const char* ST[] = {"off", "idle", "running", "no load", "FAULT", "probing", "braking", "coasting"};
   char b[160];
   String o;
   snprintf(b, sizeof b, "Motors: %s%s%s\n", mt.estop ? "EMERGENCY STOP " : "", mt.armed ? "armed" : "disarmed",

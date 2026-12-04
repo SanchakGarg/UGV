@@ -1,4 +1,4 @@
-// Four BTS7960 (IBT-2) half-bridge pairs: PWM, ramping, failsafe, current sense, trips and the probe test.
+// Four BTS7960 (IBT-2) half-bridge pairs: PWM, ramping, braking, failsafe, current sense, trips and the probe test.
 #pragma once
 #include <Arduino.h>
 
@@ -11,6 +11,8 @@ enum Status : uint8_t {
   ST_OPEN,     // driving but no current: driver or motor not connected
   ST_FAULT,    // IS pin at fault level: BTS7960 latched a fault or overload
   ST_PROBE,    // probe test running
+  ST_BRAKE,    // armed, duty zero, driver enabled: both low-side FETs short the motor (dynamic brake)
+  ST_COAST,    // armed, duty zero, drivers disabled: the motor turns freely
 };
 
 struct Tel {
@@ -20,6 +22,7 @@ struct Tel {
   float isV[4];  // volts at the ADC pin
   uint8_t st[4];
   bool armed;
+  bool en;  // MOTOR_EN level
   bool estop;
   bool failsafe;
 };

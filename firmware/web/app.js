@@ -16,8 +16,8 @@ const S = {
 };
 
 const MOTOR_WHERE = ['J1, top left', 'J2, top right', 'J3, bottom left', 'J4, bottom right'];
-const ST = ['off', 'idle', 'run', 'open', 'fault', 'probe'];
-const ST_TEXT = { off: 'off', idle: 'idle', run: 'running', open: 'no load', fault: 'fault', probe: 'probing' };
+const ST = ['off', 'idle', 'run', 'open', 'fault', 'probe', 'brake', 'coast'];
+const ST_TEXT = { off: 'off', idle: 'idle', run: 'running', open: 'no load', fault: 'fault', probe: 'probing', brake: 'braking', coast: 'coasting' };
 const SRC_TEXT = { any: 'anyone', web: 'web page', usb: 'USB serial', uart: 'UART (J6)', can: 'CAN (J6)', i2c: 'I2C (J6)', http: 'HTTP', button: 'BOOT button', '': 'nobody' };
 const I2C_NAMES = { 0x28: 'BNO055 IMU', 0x29: 'BNO055 IMU' };
 for (let a = 0x40; a <= 0x4f; a++) I2C_NAMES[a] = 'INA226 power';
@@ -489,6 +489,8 @@ function motorExplain(st, i, t) {
     case 'open': return `Commanded ${d}% but no current flows. Check the BTS7960 cable and the motor wires.`;
     case 'fault': return `The driver reports a fault or overload (IS ${fx(t.m.v[i], 2)} V). It trips if this persists.`;
     case 'probe': return 'Probing with a short pulse...';
+    case 'brake': return 'Stopped. The driver shorts the motor, so it holds against rolling.';
+    case 'coast': return 'Stopped with the drivers off: the wheels turn freely.';
   }
   return '';
 }

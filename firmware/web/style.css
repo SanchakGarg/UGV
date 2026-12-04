@@ -247,6 +247,8 @@ input[type=range] { width: 100%; accent-color: var(--signal); height: 28px; }
 .pill.open { background: color-mix(in srgb, var(--hazard) 22%, transparent); color: #9a6500; }
 .pill.fault { background: var(--stop); color: #fff; }
 .pill.probe { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal); }
+.pill.brake { background: color-mix(in srgb, var(--signal) 12%, transparent); color: var(--ink-2); }
+.pill.coast { background: transparent; border: 1px solid var(--rule); color: var(--ink-2); }
 .pill.off { background: transparent; border: 1px dashed var(--rule); }
 @media (prefers-color-scheme: dark) { .pill.open { color: var(--hazard); } }
 
