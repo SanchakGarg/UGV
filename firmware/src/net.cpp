@@ -30,6 +30,7 @@ static void mdnsStart() {
   if (MDNS.begin(cfg.name.c_str())) {
     MDNS.addService("http", "tcp", 80);
     MDNS.addServiceTxt("http", "tcp", "board", "tink-ugv");
+    MDNS.enableArduino(3232, false);  // lets espota and the Arduino IDE find the board for OTA
   }
 }
 

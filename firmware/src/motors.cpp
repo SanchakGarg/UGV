@@ -99,8 +99,11 @@ void applyConfig() {
   for (int i = 0; i < 8; i++) ledcChangeFrequency(i, cfg.pwmFreq, RES_BITS);
 }
 
+static const char* lockWhy = nullptr;
+
 bool arm() {
   Guard g;
+  if (lockWhy) return false;
   if (isEstop) logi("Emergency stop cleared");
   isEstop = false;
   estopWhy = "";
@@ -128,6 +131,12 @@ void disarm() {
   probeM = -1;
   writeEn(false);
   cutOutputs();
+}
+
+void lockOut(const char* why) {
+  Guard g;
+  if (why) disarm();
+  lockWhy = why;
 }
 
 void estop(const String& reason) {
@@ -217,6 +226,10 @@ bool probeStart(int m, String& why) {
   Guard g;
   if (m < 0 || m > 3) {
     why = "Motor number must be 1-4";
+    return false;
+  }
+  if (lockWhy) {
+    why = lockWhy;
     return false;
   }
   if (isEstop) {

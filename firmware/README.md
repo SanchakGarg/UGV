@@ -54,6 +54,31 @@ pio device monitor          # serial console, 115200
 - **USB is the native USB-Serial/JTAG** (`ARDUINO_USB_CDC_ON_BOOT=1`). UART0 (GPIO43/44) drives M4, so don't use it
   as a console.
 
+### Over Wi-Fi (OTA)
+
+Once the board runs this firmware and is on your network (or you're on its hotspot), it can be updated without the
+cable. Either:
+
+```sh
+pio run -e glyph_ota -t upload                              # espota to tink.local
+pio run -e glyph_ota -t upload --upload-port 192.168.1.42   # if mDNS doesn't resolve
+```
+
+or build with `pio run` and, on the interface's **System** page, choose `.pio/build/glyph/firmware.bin` under
+*Firmware update*. The same upload works from a script:
+
+```sh
+curl -F firmware=@.pio/build/glyph/firmware.bin http://tink.local/api/ota
+```
+
+- **The motors are disarmed** when an update starts, and arming and probes are refused until it finishes. The rover
+  restarts into the new firmware, disarmed as always.
+- **A failed or cut-off upload changes nothing:** the new image goes to the other app slot and is only switched to
+  once it's complete and its checksum matches. The old firmware keeps running and the motors can be armed again.
+- **No password:** anyone who can open the interface can flash the board, the same as driving it. Keep the rover on
+  a network you trust, and give the hotspot a password (`wifi.ap_pass`).
+- The firmware must be built for this board (`env:glyph`); the update refuses files that aren't ESP32 images.
+
 ## Connecting to the rover
 
 ### Wi-Fi
@@ -146,7 +171,7 @@ why the setup gesture is "reset first, then press". You can also start the hotsp
 | **Ports** | Who may drive, expansion port mode (off / UART / CAN / I2C) and its settings, GPIO35, CAN monitor and sender, I2C bus scan |
 | **Lights** | NeoPixel effect, colour, brightness and pixel counts for both strips |
 | **Network** | Connection, saved networks, scan and join, hotspot name and password, device name |
-| **System** | Firmware and chip details, console with the board's log and the text CLI, reboot, factory reset |
+| **System** | Firmware and chip details, console with the board's log and the text CLI, reboot, factory reset, firmware update over Wi-Fi |
 
 **Driving**
 
@@ -367,6 +392,9 @@ curl http://tink.local/api/state                                  # latest telem
 curl -X POST http://tink.local/api/cmd -d '{"t":"estop"}'         # one JSON command, answers 202
 curl -X POST http://tink.local/api/cmd -d '{"t":"cfg","set":{"led":{"fx":"rainbow"}}}'
 ```
+
+`POST /api/ota` takes a firmware `.bin` as a multipart upload (see [Over Wi-Fi (OTA)](#over-wi-fi-ota)) and answers
+`{"ok":true}` before restarting, or `{"ok":false,"error":"..."}`.
 
 Replies to POSTed commands aren't returned; read `/api/state`, or use the WebSocket if you need them.
 
@@ -618,6 +646,7 @@ talks to the network runs on core 0. Interrupts (PWM, ADC, USB, UART, CAN, I2C) 
 | `src/port.*` | Expansion port: UART, CAN (TWAI), I2C slave, GPIO35 |
 | `src/net.*` | Wi-Fi: saved networks, hotspot fallback, captive DNS, mDNS, scanning |
 | `src/web.*` | HTTP server, WebSocket, the REST endpoints |
+| `src/ota.*` | Firmware updates over Wi-Fi: `POST /api/ota` and espota (UDP 3232) |
 | `src/leds.*` | NeoPixel effects |
 | `src/log.*` | Log ring buffer shared with every link |
 | `web/` | The interface: `index.html`, `style.css`, `app.js` |
@@ -634,5 +663,6 @@ haven't run on a real board yet:
 - **The IMU mounting** default (0°, facing up) is a guess; set rotation and facing against the real board.
 - **Web Serial over the Glyph's USB.** If the board resets when the page opens the port, that's the USB-Serial/JTAG
   reacting to the DTR/RTS lines.
+- **OTA updates** (web upload and espota) have been built but not yet flashed on a real board.
 - **I2C slave timing** with a real master. The status block is prepared in advance, so reads don't wait on the main
   loop, but long master clock stretching hasn't been tried.

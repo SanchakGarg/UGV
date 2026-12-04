@@ -508,6 +508,16 @@
       </form>
     </div>
   </div>
+  <div class="plate">
+    <h3>Firmware update</h3>
+    <p class="sub">Choose a firmware file built with <span class="num">pio run</span> (<span class="num">.pio/build/glyph/firmware.bin</span>). The motors are disarmed and stay off while it writes, then the rover restarts into the new firmware and this page reconnects. Works over Wi-Fi only.</p>
+    <div class="row ota-row">
+      <input type="file" id="otaFile" accept=".bin,application/octet-stream">
+      <button type="button" class="primary" id="otaBtn" disabled>Update firmware</button>
+      <progress id="otaBar" max="1" value="0" hidden></progress>
+      <span class="num" id="otaMsg"></span>
+    </div>
+  </div>
 </section>
 
 </main>

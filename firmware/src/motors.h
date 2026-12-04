@@ -40,6 +40,7 @@ Timing timing();
 
 bool arm();  // also clears a latched emergency stop
 void disarm();
+void lockOut(const char* why);  // disarm and refuse arm() and probes (firmware update); nullptr lifts it
 void estop(const String& reason);  // disarm and latch until arm()
 void stop();                       // zero all targets, stay armed
 

@@ -186,9 +186,25 @@ async def index(_):
     return web.FileResponse(os.path.join(WEB, "index.html"))
 
 
+async def ota(request):
+    """Pretend firmware update: read the upload, check it looks like an ESP32 image, report the size."""
+    size, first = 0, b""
+    async for part in (await request.multipart()):
+        while chunk := await part.read_chunk():
+            first = first or chunk[:1]
+            size += len(chunk)
+    headers = {"Access-Control-Allow-Origin": "*"}
+    if first != b"\xe9":
+        return web.json_response({"ok": False, "error": "Not an ESP32 firmware image"}, status=400, headers=headers)
+    state.update(arm=False)
+    await broadcast({"t": "log", "l": "i", "ms": 0, "msg": f"Firmware update written ({size} bytes), restarting"})
+    return web.json_response({"ok": True}, headers=headers)
+
+
 async def main(port):
-    app = web.Application()
+    app = web.Application(client_max_size=4 * 1024 * 1024)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_post("/api/ota", ota)
     app.router.add_get("/", index)
     app.router.add_static("/", WEB)
     runner = web.AppRunner(app)

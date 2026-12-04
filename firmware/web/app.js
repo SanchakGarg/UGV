@@ -1138,6 +1138,50 @@ function initSystem() {
   $('#factoryBtn').addEventListener('click', () => {
     if (confirm('Erase all settings, saved networks and IMU calibration, then restart?')) send({ t: 'factory' });
   });
+  initOta();
+}
+
+/* ================================================================ firmware update (OTA) */
+function initOta() {
+  const file = $('#otaFile'), btn = $('#otaBtn'), bar = $('#otaBar'), msg = $('#otaMsg');
+  let busy = false;
+  const ready = () => { btn.disabled = busy || !file.files.length; };
+  file.addEventListener('change', ready);
+  btn.addEventListener('click', () => {
+    const f = file.files[0];
+    if (!f) return;
+    if (S.kind !== 'ws') { toast('Firmware updates go over Wi-Fi. Connect to the rover over Wi-Fi first.', 'w'); return; }
+    if (!confirm(`Flash ${f.name} (${(f.size / 1024).toFixed(0)} kB)? The motors are disarmed and the rover restarts.`)) return;
+    busy = true; ready(); file.disabled = true;
+    bar.hidden = false; bar.value = 0;
+    msg.textContent = 'Uploading...';
+    const done = (ok, text) => {
+      busy = false; file.disabled = false; ready();
+      msg.textContent = text;
+      toast(text, ok ? 'i' : 'e');
+      if (!ok) bar.hidden = true;
+    };
+    const body = new FormData();
+    body.append('firmware', f, f.name);
+    const x = new XMLHttpRequest();
+    x.open('POST', `http://${S.link.host}/api/ota`);
+    x.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      bar.value = e.loaded / e.total;
+      msg.textContent = e.loaded < e.total ? `${Math.round(100 * e.loaded / e.total)} %` : 'Writing...';
+    };
+    x.onload = () => {
+      let r = {};
+      try { r = JSON.parse(x.responseText); } catch { /* not JSON */ }
+      if (x.status === 200 && r.ok) {
+        bar.value = 1;
+        file.value = '';
+        done(true, 'Updated. The rover is restarting...');
+      } else done(false, `Update failed: ${r.error || `HTTP ${x.status}`}`);
+    };
+    x.onerror = () => done(false, 'Update failed: the upload was cut off. The old firmware keeps running.');
+    x.send(body);
+  });
 }
 
 /* ================================================================ toasts */

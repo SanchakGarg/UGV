@@ -213,6 +213,8 @@ button.primary { background: var(--signal); border-color: var(--signal); color: 
 .well button.ghost:hover { background: rgba(255,255,255,.08); }
 .btn-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ota-row { margin-top: 14px; }
+.ota-row progress { flex: 1 1 160px; height: 10px; accent-color: var(--signal); }
 .row.spread { justify-content: space-between; }
 .row.spread h3 { margin: 0; }
 

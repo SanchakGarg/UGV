@@ -5,6 +5,7 @@
 
 #include "comms.h"
 #include "net.h"
+#include "ota.h"
 #include "web_assets.h"  // generated from web/ by tools/embed_web.py
 
 namespace web {
@@ -65,6 +66,7 @@ void begin() {
       [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
         if (index == 0 && len == total && total < 1024) comms::enqueue(SRC_HTTP, 0, (const char*)data, len);
       });
+  ota::begin(server);  // POST /api/ota, and espota on UDP 3232
 
   server.onNotFound([](AsyncWebServerRequest* r) {
     if (r->method() == HTTP_OPTIONS) {
