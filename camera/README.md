@@ -49,6 +49,17 @@ Getting a good scan:
 - Tuning: `--preset HIGH_DETAIL` or `ROBOTICS` changes the stereo depth, `--track-scale 1.0` is slower but more accurate,
   and `--kf-dist` / `--kf-deg` set how often a keyframe is taken.
 
+## Raw frame-rate test: `oak_fps.py`
+
+No viewer and no windows, so it works over SSH. It counts the frames per second each stream delivers, the frames lost, and the
+USB data rate. Use it to tell whether the camera/USB link or the host is the bottleneck.
+
+```bash
+python oak_fps.py                      # rgb + left + right + depth at 30 fps, 10 s
+python oak_fps.py --streams rgb        # one stream at a time
+python oak_fps.py --usb2               # force USB2 to compare
+```
+
 ## Notes
 - Written for depthai v3. The v2 API is different, so don't install `depthai<3`.
 - On Linux, add the Luxonis udev rule once or the device won't open:
