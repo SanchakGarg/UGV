@@ -16,6 +16,11 @@ const S = {
 };
 
 const MOTOR_WHERE = ['J1, top left', 'J2, top right', 'J3, bottom left', 'J4, bottom right'];
+const POS_NAME = ['Front left', 'Front right', 'Rear left', 'Rear right'];
+const POS_SHORT = ['FL', 'FR', 'RL', 'RR'];
+// Which motor sits at each wheel (index = position). Falls back to M1..M4 in order while two motors share a wheel.
+let wheelMotor = [0, 1, 2, 3];
+function motorPositions() { return (S.cfg && S.cfg.mot && S.cfg.mot.pos) || [0, 1, 2, 3]; }
 const ST = ['off', 'idle', 'run', 'open', 'fault', 'probe'];
 const ST_TEXT = { off: 'off', idle: 'idle', run: 'running', open: 'no load', fault: 'fault', probe: 'probing' };
 const SRC_TEXT = { any: 'anyone', web: 'web page', usb: 'USB serial', uart: 'UART (J6)', can: 'CAN (J6)', i2c: 'I2C (J6)', http: 'HTTP', button: 'BOOT button', '': 'nobody' };
@@ -352,7 +357,21 @@ function applyCfg() {
   motorCards.forEach((card, i) => {
     $('[data-k=en]', card).checked = !!c.mot.en[i];
     $('[data-k=inv]', card).checked = !!c.mot.inv[i];
-    $$('[data-k=side] button', card).forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === c.mot.side[i])));
+    const p = c.mot.pos[i];
+    $$('[data-k=pos] button', card).forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === p)));
+    const twin = c.mot.pos.findIndex((q, j) => j !== i && q === p);
+    const note = $('[data-k=posNote]', card);
+    note.textContent = twin >= 0 ? `M${twin + 1} is also set to ${POS_NAME[p].toLowerCase()}. Give each motor its own wheel.`
+      : `Drives with the ${p & 1 ? 'right' : 'left'} side.`;
+    note.classList.toggle('warn', twin >= 0);
+    $('.mc-name', card).textContent = `M${i + 1} · ${POS_NAME[p]}`;
+  });
+  const pos = c.mot.pos;
+  const isPerm = [0, 1, 2, 3].every((w) => pos.includes(w));
+  wheelMotor = isPerm ? [0, 1, 2, 3].map((w) => pos.indexOf(w)) : [0, 1, 2, 3];
+  corners.forEach((el, w) => {
+    const m = wheelMotor[w];
+    $('.mod-name', el).innerHTML = `M${m + 1}<span class="mod-pos">${POS_SHORT[isPerm ? w : pos[m]]}</span>`;
   });
 
   renderSaved();
@@ -403,7 +422,7 @@ function renderTelemetry() {
 
   // overview
   if (S.page === 'overview') {
-    corners.forEach((el, i) => renderMotor(el, i, t, c, true));
+    corners.forEach((el, w) => renderMotor(el, wheelMotor[w], t, c, true));
     $('#ovHead').textContent = imu.ok ? `${fx(imu.e[0], 0)}°` : '--';
     $('#ovRoll').textContent = imu.ok ? `${fx(imu.e[1], 1)}°` : '--';
     $('#ovPitch').textContent = imu.ok ? `${fx(imu.e[2], 1)}°` : '--';
@@ -426,7 +445,8 @@ function renderTelemetry() {
 
   // drive
   if (S.page === 'drive') {
-    t.m.d.forEach((d, i) => {
+    wheelMotor.forEach((m, i) => {
+      const d = t.m.d[m];
       const g = $(`.tv-wheel[data-w="${i}"]`);
       const bar = $('.tv-bar', g);
       const h = Math.abs(d) * 26;
@@ -912,7 +932,16 @@ function initMotors() {
 
     $('[data-k=en]', card).addEventListener('change', (e) => setCfg(`mot.en.${i}`, e.target.checked));
     $('[data-k=inv]', card).addEventListener('change', (e) => setCfg(`mot.inv.${i}`, e.target.checked));
-    $('[data-k=side]', card).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setCfg(`mot.side.${i}`, Number(b.dataset.v)); });
+    $('[data-k=pos]', card).addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      // Picking a wheel another motor already has swaps the two, so every wheel keeps exactly one motor.
+      const want = Number(b.dataset.v), pos = [...motorPositions()];
+      const other = pos.findIndex((q, j) => j !== i && q === want);
+      if (other >= 0) pos[other] = pos[i];
+      pos[i] = want;
+      setCfg('mot.pos', pos);
+    });
     $('[data-k=probe]', card).addEventListener('click', () => send({ t: 'probe', m: i }));
 
     const sl = $('[data-k=test]', card), out = $('[data-k=testOut]', card);

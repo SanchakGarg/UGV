@@ -32,7 +32,7 @@ struct Config {
   // Motors (index 0..3 = M1..M4)
   uint32_t pwmFreq = 20000;
   bool inv[4] = {false, false, false, false};
-  uint8_t side[4] = {0, 1, 0, 1};  // 0 = left, 1 = right (M1/M3 left, M2/M4 right)
+  uint8_t pos[4] = {0, 1, 2, 3};  // wheel position: 0 front left, 1 front right, 2 rear left, 3 rear right
   bool motEn[4] = {true, true, true, true};
   float ampsPerVolt = 28.9f;  // motor amps per volt at the ESP32 ADC (see README: calibrating current)
   float tripAmps = 25.0f;     // per motor; above this for 150 ms = emergency stop
@@ -84,6 +84,11 @@ enum : uint32_t {
 };
 
 extern Config cfg;
+
+// Wheel positions: bit 0 is the side (0 left, 1 right), bit 1 the end (0 front, 1 rear).
+enum : uint8_t { POS_FL = 0, POS_FR = 1, POS_RL = 2, POS_RR = 3 };
+inline bool posRight(uint8_t p) { return p & 1; }
+inline bool posRear(uint8_t p) { return p & 2; }
 
 void cfgLoad();
 void cfgSave();

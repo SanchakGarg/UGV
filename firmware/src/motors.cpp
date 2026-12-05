@@ -149,7 +149,7 @@ void setTank(float l, float r) {
   Guard g;
   l = clamp1(l);
   r = clamp1(r);
-  for (int i = 0; i < 4; i++) target[i] = cfg.side[i] ? r : l;
+  for (int i = 0; i < 4; i++) target[i] = posRight(cfg.pos[i]) ? r : l;
   lastCmdMs = millis();
 }
 

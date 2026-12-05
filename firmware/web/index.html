@@ -576,13 +576,19 @@
       <span>Test drive <output class="num" data-k="testOut">0%</output></span>
       <input type="range" min="-100" max="100" step="1" value="0" data-k="test" aria-label="Test duty, springs back to zero">
     </label>
+    <div class="mc-pos">
+      <span class="lbl">Wheel</span>
+      <div class="seg small pos-grid" data-k="pos" role="radiogroup" aria-label="Wheel position">
+        <button type="button" data-v="0">Front left</button>
+        <button type="button" data-v="1">Front right</button>
+        <button type="button" data-v="2">Rear left</button>
+        <button type="button" data-v="3">Rear right</button>
+      </div>
+      <p class="mc-pos-note" data-k="posNote"></p>
+    </div>
     <div class="mc-opts">
       <label class="check"><input type="checkbox" data-k="en"><span>Enabled</span></label>
       <label class="check"><input type="checkbox" data-k="inv"><span>Reverse direction</span></label>
-      <div class="seg small" data-k="side" role="radiogroup" aria-label="Side">
-        <button type="button" data-v="0">Left side</button>
-        <button type="button" data-v="1">Right side</button>
-      </div>
       <button type="button" class="ghost" data-k="probe">Probe</button>
     </div>
   </div>

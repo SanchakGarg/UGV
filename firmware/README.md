@@ -166,7 +166,7 @@ why the setup gesture is "reset first, then press". You can also start the hotsp
 |---|---|
 | **Overview** | Arm state, battery, total current, each motor's duty and current, the rover in 3D (live IMU), Wi-Fi and links |
 | **Drive** | Teleoperation: touch pad, keyboard, gamepad; arcade or tank mixing; speed limit; live 3D attitude |
-| **Motors** | One card per motor: current and duty charts, H-bridge status, invert, left/right side, enable, test slider, probe. Driving and driver settings: speed cap, ramp, turn gain, failsafe timeout, PWM frequency, trip current, current scale |
+| **Motors** | One card per motor: current and duty charts, H-bridge status, invert, wheel position (front/rear, left/right), enable, test slider, probe. Driving and driver settings: speed cap, ramp, turn gain, failsafe timeout, PWM frequency, trip current, current scale |
 | **Sensors** | 3D orientation, Euler angles, BNO055 calibration rings, gyro / linear acceleration / magnetometer charts, battery and power, sensor settings |
 | **Ports** | Who may drive, expansion port mode (off / UART / CAN / I2C) and its settings, GPIO35, CAN monitor and sender, I2C bus scan |
 | **Lights** | NeoPixel effect, colour, brightness and pixel counts for both strips |
@@ -474,7 +474,7 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `ctrl.turn` | 0.7 | How hard "turn" pulls the sides apart in arcade mode (0.1-1) |
 | `mot.freq` | 20000 | PWM frequency, Hz (1000-25000) |
 | `mot.inv` | `[false, false, false, false]` | Reverse a motor |
-| `mot.side` | `[0, 1, 0, 1]` | 0 left, 1 right (M1/M3 left, M2/M4 right) |
+| `mot.pos` | `[0, 1, 2, 3]` | Wheel each motor drives: 0 front left, 1 front right, 2 rear left, 3 rear right. Left wheels follow the left side of a drive or tank command, right wheels the right side. The older `mot.side` (0 left, 1 right) is still accepted |
 | `mot.en` | `[true, true, true, true]` | Use a motor at all |
 | `mot.apv` | 28.9 | Current scale, amps per volt at the ADC ([Calibration](#calibration)) |
 | `mot.trip` | 25 | Over-current trip per motor, A |

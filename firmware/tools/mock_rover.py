@@ -23,7 +23,7 @@ cfg = {
     "name": "tink",
     "wifi": {"nets": [{"ssid": "HomeHub", "lock": True}], "ap_ssid": "Tink", "ap_lock": False, "timeout": 12},
     "ctrl": {"src": "any", "timeout": 500, "max": 1, "ramp": 4, "turn": 0.7},
-    "mot": {"freq": 20000, "inv": [False] * 4, "side": [0, 1, 0, 1], "en": [True] * 4,
+    "mot": {"freq": 20000, "inv": [False] * 4, "pos": [0, 1, 2, 3], "en": [True] * 4,
             "apv": 28.9, "trip": 25, "fault_v": 1.3, "deadband": 0.02, "min_duty": 0.15},
     "port": {"mode": "uart", "baud": 115200, "can_kbps": 500, "i2c_addr": 66, "can_cmd": 256, "can_tel": 384, "tel_hz": 10},
     "io35": "off",
@@ -133,7 +133,7 @@ async def handle(ws, m):
         if t == "motors":
             state["target"] = list(m.get("d", [0] * 4))
         else:
-            state["target"] = [r if cfg["mot"]["side"][i] else l for i in range(4)]
+            state["target"] = [r if cfg["mot"]["pos"][i] & 1 else l for i in range(4)]
     elif t == "cfg":
         if "set" in m:
             merge(cfg, m["set"])

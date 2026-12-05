@@ -355,6 +355,11 @@ input[type=range] { width: 100%; accent-color: var(--signal); height: 28px; }
 .mc-head .pill { margin-left: auto; }
 .mc-explain { color: var(--ink-2); font-size: 14px; min-height: 20px; margin: 4px 0 10px; }
 .mc-read { display: flex; gap: 26px; align-items: baseline; flex-wrap: wrap; }
+.mc-pos { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 14px; }
+.seg.pos-grid { display: inline-grid; grid-template-columns: 1fr 1fr; }
+.mc-pos-note { flex-basis: 100%; margin: 0; color: var(--ink-2); font-size: 13.5px; }
+.mc-pos-note.warn { color: var(--hazard); }
+.mod-pos { color: var(--ink-2); font: 500 14px var(--f-cond); margin-left: 6px; }
 .mc-opts { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 14px; }
 .mc-opts button { margin-left: auto; }
 .field.test { margin-top: 12px; }

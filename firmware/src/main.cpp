@@ -94,7 +94,7 @@ void loop() {
   float l = 0, r = 0;
   int nl = 0, nr = 0;
   for (int i = 0; i < 4; i++) {
-    if (cfg.side[i]) r += t.duty[i], nr++;
+    if (posRight(cfg.pos[i])) r += t.duty[i], nr++;
     else l += t.duty[i], nl++;
   }
   ls.left = nl ? l / nl : 0;

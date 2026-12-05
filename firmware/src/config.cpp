@@ -63,11 +63,11 @@ void cfgToJson(JsonObject o, bool secrets) {
   JsonObject m = o["mot"].to<JsonObject>();
   m["freq"] = cfg.pwmFreq;
   JsonArray inv = m["inv"].to<JsonArray>();
-  JsonArray side = m["side"].to<JsonArray>();
+  JsonArray pos = m["pos"].to<JsonArray>();
   JsonArray en = m["en"].to<JsonArray>();
   for (int i = 0; i < 4; i++) {
     inv.add(cfg.inv[i]);
-    side.add(cfg.side[i]);
+    pos.add(cfg.pos[i]);
     en.add(cfg.motEn[i]);
   }
   m["apv"] = cfg.ampsPerVolt;
@@ -197,7 +197,7 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
     if (takeNum(m["freq"], cfg.pwmFreq, 1000, 25000)) ch |= CH_MOTOR;
     for (int i = 0; i < 4; i++) {
       if (takeBool(m["inv"][i], cfg.inv[i])) ch |= CH_MOTOR;
-      if (takeNum(m["side"][i], cfg.side[i], 0, 1)) ch |= CH_MOTOR;
+      if (takeNum(m["pos"][i], cfg.pos[i], 0, 3)) ch |= CH_MOTOR;
       if (takeBool(m["en"][i], cfg.motEn[i])) ch |= CH_MOTOR;
     }
     if (takeNum(m["apv"], cfg.ampsPerVolt, 0.1, 500.0)) ch |= CH_MOTOR;
@@ -205,6 +205,17 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
     if (takeNum(m["fault_v"], cfg.faultVolts, 0.3, 3.1)) ch |= CH_MOTOR;
     if (takeNum(m["deadband"], cfg.deadband, 0.0, 0.3)) ch |= CH_MOTOR;
     if (takeNum(m["min_duty"], cfg.minDuty, 0.0, 0.6)) ch |= CH_MOTOR;
+    // Older settings (and clients) only know the side: keep the motor's end, M1/M2 front and M3/M4 rear.
+    if (m["pos"].isNull() && m["side"].is<JsonArrayConst>())
+      for (int i = 0; i < 4; i++) {
+        JsonVariantConst s = m["side"][i];
+        if (s.isNull()) continue;
+        uint8_t np = (i < 2 ? 0 : 2) | (s.as<int>() ? 1 : 0);
+        if (np != cfg.pos[i]) {
+          cfg.pos[i] = np;
+          ch |= CH_MOTOR;
+        }
+      }
   }
 
   JsonObjectConst pt = p["port"];
