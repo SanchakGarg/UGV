@@ -29,7 +29,7 @@ cfg = {
     "io35": "off",
     "imu": {"en": True, "rot": 0, "z": 1},
     "pwr": {"en": True, "addr": 64, "shunt": 0.1, "vmin": 9.9, "vmax": 12.6},
-    "led": {"n": [16, 16], "br": 60, "fx": "status", "color": "#ff8a00"},
+    "led": {"n": [16, 16], "br": 60, "fx": "status", "color": "#ff8a00", "eyeRev": False, "eyeMirror": False},
 }
 state = {"arm": False, "es": False, "why": "", "target": [0.0] * 4, "duty": [0.0] * 4, "last": 0.0, "src": "", "io": 0}
 clients = set()

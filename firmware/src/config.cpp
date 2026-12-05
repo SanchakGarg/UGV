@@ -9,7 +9,7 @@ static const char* KEY = "cfg";
 
 static const char* PORT_NAMES[] = {"off", "uart", "can", "i2c"};
 static const char* IO_NAMES[] = {"off", "in", "out"};
-static const char* FX_NAMES[] = {"off", "status", "solid", "rainbow", "scanner", "drive"};
+static const char* FX_NAMES[] = {"off", "status", "solid", "rainbow", "scanner", "drive", "eyes"};
 static const char* SRC_NAMES[] = {"any", "web", "usb", "uart", "can", "i2c"};
 
 const char* portModeName(PortMode m) { return PORT_NAMES[(int)m]; }
@@ -105,6 +105,8 @@ void cfgToJson(JsonObject o, bool secrets) {
   l["br"] = cfg.ledBr;
   l["fx"] = ledFxName(cfg.ledFx);
   l["color"] = colorHex(cfg.ledColor);
+  l["eyeRev"] = cfg.eyeRev;
+  l["eyeMirror"] = cfg.eyeMirror;
 }
 
 // Small helpers: copy a value if the key is present, clamp it, and remember whether it changed.
@@ -283,9 +285,11 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
     if (takeNum(l["n"][0], cfg.ledN[0], 0, 300)) ch |= CH_LED;
     if (takeNum(l["n"][1], cfg.ledN[1], 0, 300)) ch |= CH_LED;
     if (takeNum(l["br"], cfg.ledBr, 0, 255)) ch |= CH_LED;
+    if (takeBool(l["eyeRev"], cfg.eyeRev)) ch |= CH_LED;
+    if (takeBool(l["eyeMirror"], cfg.eyeMirror)) ch |= CH_LED;
     if (l["fx"].is<const char*>()) {
       const char* s = l["fx"];
-      for (int i = 0; i < 6; i++)
+      for (int i = 0; i < (int)(sizeof FX_NAMES / sizeof *FX_NAMES); i++)
         if (!strcmp(s, FX_NAMES[i]) && cfg.ledFx != (LedFx)i) {
           cfg.ledFx = (LedFx)i;
           ch |= CH_LED;

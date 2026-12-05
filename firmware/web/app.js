@@ -352,6 +352,7 @@ function applyCfg() {
   $('#j6c').textContent = { off: '--', in: 'IN', out: 'OUT' }[c.io35];
   $('#ioToggle').disabled = c.io35 !== 'out';
   $('#fxHint').textContent = FX_HINT[c.led.fx] || '';
+  $('#eyeOpts').hidden = c.led.fx !== 'eyes';
 
   // motor cards
   motorCards.forEach((card, i) => {
@@ -1014,6 +1015,7 @@ function canFrame(f) {
 /* ================================================================ lights page */
 const FX_HINT = {
   status: 'Shows what the rover is doing: green when armed, blue when online, violet when hosting its own network, flashing red on an emergency stop.',
+  eyes: 'The headlights become two eyes that blink, glance around, look into turns, squint when braking, doze off when left alone and wake up when you drive. 4 + 4 pixels: put them on one strip (8) or one eye per strip (4 and 4).',
   drive: 'Strip 1 works as headlights. Strip 2 is tail lights with brake, reverse and turn indicators.',
   solid: 'Both strips in one colour.',
   rainbow: 'A slow rainbow along both strips.',
@@ -1036,6 +1038,7 @@ const lights = {
     const col = c.led.color, br = c.led.br / 255, tel = S.tel || {};
     const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
     const base = hex(col);
+    const eyePx = c.led.fx === 'eyes' ? eyeSim.frame(t, c, tel, base, this.rows.map((r) => r.length)) : null;
     this.rows.forEach((row, s) => {
       const n = row.length;
       row.forEach((d, i) => {
@@ -1044,6 +1047,7 @@ const lights = {
           case 'solid': rgb = base; break;
           case 'rainbow': { const h = (t * 0.2 + i / n) % 1; rgb = hsl(h); break; }
           case 'scanner': { const pos = (0.5 - 0.5 * Math.cos(t * 2.5)) * (n - 1); const k = Math.max(0, 1 - Math.abs(i - pos) / 3); rgb = base.map((v) => v * k); break; }
+          case 'eyes': rgb = eyePx[s][i] || [0, 0, 0]; break;
           case 'drive': rgb = s === 0 ? [255, 242, 217] : [255, 0, 0].map((v) => v * (tel.arm ? 1 : 0.35)); break;
           case 'status': {
             const breathe = 0.25 + 0.75 * (0.5 - 0.5 * Math.cos((t * 6.2832) / 3));
@@ -1059,6 +1063,126 @@ const lights = {
         d.style.boxShadow = c.led.fx === 'off' ? '' : `0 0 10px rgba(${rgb.map((v) => Math.round(v * k)).join(',')},.6)`;
       });
     });
+  },
+};
+/* Same eye animation as src/leds.cpp (eyes::frame), so the preview behaves like the rover. */
+const eyeSim = {
+  gaze: 0, gazeVel: 0, gazeTarget: 0, lid: [0, 0], width: 0.6, level: 0, col: [0, 0, 0],
+  blinkT: -1, blinkLen: 0.16, queued: 0, nextBlink: 0, nextLook: 0, surprise: 0, brace: 0,
+  quietSince: 0, lastFwd: 0, fwdRate: 0, lastT: -1, lastMood: 'wake', wakeAt: -1, lastArm: false,
+  blink(n = 1, len = 0.16) { if (this.blinkT < 0) this.blinkT = 0; this.blinkLen = len; this.queued = Math.max(this.queued, n - 1); },
+  frame(t, c, tel, base, n) {
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), rnd = (a, b) => a + (b - a) * Math.random();
+    const appr = (v, g, r, dt) => v + (g - v) * (1 - Math.exp(-r * dt));
+    const dt = this.lastT < 0 || t - this.lastT > 0.5 ? 0.016 : clamp(t - this.lastT, 0.001, 0.1);
+    if (this.lastT < 0) { this.nextBlink = t + 2; this.nextLook = t + 1; this.quietSince = t; }
+    this.lastT = t;
+    let l = 0, r = 0, nl = 0, nr = 0;
+    const d = (tel.m && tel.m.d) || [0, 0, 0, 0];
+    c.mot.pos.forEach((p, i) => { if (p & 1) { r += d[i]; nr++; } else { l += d[i]; nl++; } });
+    l = nl ? l / nl : 0; r = nr ? r / nr : 0;
+    const fwd = (l + r) / 2, turn = (l - r) / 2, moving = Math.abs(fwd) > 0.04 || Math.abs(turn) > 0.06;
+    this.fwdRate = appr(this.fwdRate, (Math.abs(fwd) - Math.abs(this.lastFwd)) / dt, 20, dt); this.lastFwd = fwd;
+    const arm = !!tel.arm, es = !!tel.es, net = tel.net || {}, online = !!net.ip, ap = !!net.ap && !online;
+    if (moving || arm !== this.lastArm || es) {
+      if (this.lastMood === 'sleep' || this.lastMood === 'drowsy') { this.surprise = 1; this.blink(2, 0.12); }
+      this.quietSince = t;
+    }
+    this.lastArm = arm;
+    const quiet = t - this.quietSince;
+    const mood = es ? 'alarm' : arm && tel.fs ? 'lost' : this.wakeAt < 0 || t - this.wakeAt < 2 ? 'wake' : moving ? 'drive'
+      : arm ? 'alert' : quiet > 120 ? 'sleep' : quiet > 45 ? 'drowsy' : 'idle';
+    if (mood !== this.lastMood && (mood === 'alert' || mood === 'alarm')) this.blink(1, 0.12);
+    this.lastMood = mood;
+
+    let tcol = base.map((v) => v / 255), tOpen = 1, tWidth = 0.6, tLevel = 0.7, sqL = 0, sqR = 0, gazeK = 260, wander = true;
+    let lookEvery = [1.5, 4], lookRange = 0.7, blinkEvery = [2.5, 6];
+    switch (mood) {
+      case 'wake': {
+        if (this.wakeAt < 0) this.wakeAt = t;
+        const a = t - this.wakeAt;
+        tOpen = a < 0.35 ? 0 : a < 0.6 ? 0.45 : a < 0.75 ? 0.1 : 1;
+        this.gazeTarget = a < 1 ? 0 : a < 1.35 ? -0.8 : a < 1.7 ? 0.8 : 0;
+        tLevel = 0.75; wander = false; this.blinkT = -1; this.nextBlink = t + 2; break;
+      }
+      case 'idle':
+        tLevel = 0.55 * (0.88 + 0.12 * Math.sin(t * 1.6));
+        if (!online && !ap) { lookEvery = [0.6, 1.6]; lookRange = 0.95; }
+        break;
+      case 'drowsy':
+        tOpen = (t % 11) > 9.6 ? 0.12 : 0.45 + 0.1 * Math.sin(t * 0.7); tLevel = 0.35;
+        lookEvery = [5, 10]; lookRange = 0.35; blinkEvery = [3, 7]; gazeK = 40; break;
+      case 'sleep':
+        tOpen = 0.25 + 0.15 * (0.5 - 0.5 * Math.cos((t * 6.2832) / 5)); tLevel = 0.45;
+        this.gazeTarget = 0; wander = false; this.blinkT = -1; this.nextBlink = t + 1; break;
+      case 'alert': tLevel = 0.85; tWidth = 0.5; lookEvery = [0.8, 2.5]; lookRange = 0.55; break;
+      case 'drive': {
+        const sp = Math.abs(fwd);
+        wander = false; gazeK = 120; tLevel = 0.75 + 0.25 * sp; tWidth = 0.65 - 0.25 * sp;
+        this.gazeTarget = clamp(turn * 2.2, -1, 1);
+        if (turn > 0.08) sqR = 0.3 * clamp(turn * 3, 0, 1);
+        if (turn < -0.08) sqL = 0.3 * clamp(-turn * 3, 0, 1);
+        if (fwd < -0.04) { this.gazeTarget = clamp(this.gazeTarget + 0.75 * Math.sin(t * 2.4), -1, 1); tWidth = 0.75; tOpen = 0.85; tLevel = 0.6; }
+        blinkEvery = [4, 9]; break;
+      }
+      case 'lost': tcol = [1, 0.5, 0]; tLevel = 0.8; sqL = 0.35; lookEvery = [0.25, 0.6]; lookRange = 0.95; break;
+      case 'alarm':
+        tcol = [1, 0.02, 0.02]; tOpen = 0.7; tWidth = 0.9; tLevel = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 7.5));
+        this.gazeTarget = 0; wander = false; break;
+    }
+    if (mood === 'drive') {
+      if (this.fwdRate > 1.2) this.surprise = Math.max(this.surprise, clamp(this.fwdRate / 3, 0, 1));
+      if (this.fwdRate < -1.2) this.brace = Math.max(this.brace, clamp(-this.fwdRate / 3, 0, 1));
+    }
+    this.surprise = Math.max(0, this.surprise - dt * 2.5); this.brace = Math.max(0, this.brace - dt * 2);
+    tOpen = clamp(tOpen + 0.3 * this.surprise - 0.35 * this.brace, 0, 1);
+    tWidth += 0.35 * this.surprise - 0.15 * this.brace;
+    tLevel = clamp(tLevel + 0.3 * this.surprise + 0.2 * this.brace, 0, 1);
+    if (wander && t >= this.nextLook) {
+      const q = rnd(-1, 1);
+      this.gazeTarget = Math.random() < 0.3 ? 0 : clamp(lookRange * q * Math.abs(q) * 1.3, -lookRange, lookRange);
+      this.nextLook = t + rnd(...lookEvery);
+    }
+    if (mood !== 'wake' && mood !== 'sleep' && t >= this.nextBlink) {
+      this.blink(Math.random() < 0.2 ? 2 : 1, mood === 'drowsy' ? 0.45 : 0.16);
+      this.nextBlink = t + rnd(...blinkEvery);
+    }
+    const cK = 2 * Math.sqrt(gazeK);
+    this.gazeVel += (gazeK * (this.gazeTarget - this.gaze) - cK * this.gazeVel) * dt;
+    this.gaze = clamp(this.gaze + this.gazeVel * dt, -1.2, 1.2);
+    let shut = 0;
+    if (this.blinkT >= 0) {
+      this.blinkT += dt;
+      const b = this.blinkT / this.blinkLen;
+      if (b >= 1) { this.blinkT = this.queued > 0 ? 0 : -1; this.queued = Math.max(0, this.queued - 1); }
+      else shut = b < 0.4 ? b / 0.4 : 1 - (b - 0.4) / 0.6;
+    }
+    const lr = mood === 'sleep' || mood === 'drowsy' ? 3 : 14;
+    this.lid[0] = appr(this.lid[0], tOpen * (1 - sqL), lr, dt);
+    this.lid[1] = appr(this.lid[1], tOpen * (1 - sqR), lr, dt);
+    this.width = appr(this.width, tWidth, 6, dt);
+    this.level = appr(this.level, tLevel, 8, dt);
+    this.col = this.col.map((v, i) => v + (tcol[i] - v) * (1 - Math.exp(-5 * dt)));
+
+    const out = [new Array(n[0]).fill(null), new Array(n[1]).fill(null)];
+    const both = n[0] && n[1], m = both ? Math.min(n[0], n[1]) : Math.floor((n[0] || n[1]) / 2);
+    if (m < 1) return out;
+    const mid = (m - 1) / 2, sig = Math.max(0.25, this.width * (m / 4));
+    for (let e = 0; e < 2; e++) {
+      const open = this.lid[e] * (1 - shut), half = open * (mid + 0.8), centre = mid + clamp(this.gaze, -1, 1) * mid * 0.9;
+      const lidK = clamp(open * 3, 0, 1);
+      for (let j = 0; j < m; j++) {
+        let v = 0.18 + 0.82 * Math.exp(-((j - centre) ** 2) / (2 * sig * sig));
+        if (mood === 'alarm') { const nose = e === 0 ? j / Math.max(1, m - 1) : 1 - j / Math.max(1, m - 1); v *= 0.55 + 0.7 * nose; }
+        const k = v * clamp((half - Math.abs(j - mid)) / 0.8 + 0.5, 0, 1) * lidK * this.level;
+        const pe = c.led.eyeRev ? 1 - e : e;
+        let pj = c.led.eyeRev ? m - 1 - j : j;
+        if (c.led.eyeMirror && pe === 1) pj = m - 1 - pj;
+        const s = both ? pe : n[0] ? 0 : 1, i = both ? pj : pe * m + pj;
+        if (i < n[s]) out[s][i] = this.col.map((x) => 255 * clamp(x * k, 0, 1));
+      }
+    }
+    return out;
   },
 };
 function hsl(h) {

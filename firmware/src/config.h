@@ -6,7 +6,7 @@
 
 enum class PortMode : uint8_t { Off, Uart, Can, I2c };
 enum class IoMode : uint8_t { Off, In, Out };
-enum class LedFx : uint8_t { Off, Status, Solid, Rainbow, Scanner, Drive };
+enum class LedFx : uint8_t { Off, Status, Solid, Rainbow, Scanner, Drive, Eyes };
 
 struct WifiNet {
   String ssid;
@@ -68,6 +68,11 @@ struct Config {
   uint8_t ledBr = 60;
   LedFx ledFx = LedFx::Status;
   uint32_t ledColor = 0xFF8A00;
+  // "eyes" effect: the headlights as two eyes. Default wiring is the rover's left eye first, each eye's pixels
+  // running from the rover's left to its right. eyeRev = chain starts at the right eye; eyeMirror = the second
+  // eye in the chain runs the other way (both eyes wired from the outside in, or from the nose out).
+  bool eyeRev = false;
+  bool eyeMirror = false;
 };
 
 // Bits returned by cfgPatch(): which subsystems have to re-apply their settings.

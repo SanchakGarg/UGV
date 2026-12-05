@@ -498,8 +498,10 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `pwr.vmin`, `pwr.vmax` | 9.9, 12.6 | Battery empty and full, for the percentage (3S Li-ion) |
 | `led.n` | `[16, 16]` | Pixels on strip 1 and strip 2 (0-300) |
 | `led.br` | 60 | Brightness (0-255) |
-| `led.fx` | `status` | `off`, `status`, `solid`, `rainbow`, `scanner`, `drive` |
-| `led.color` | `#ff8a00` | Colour for `solid` and `scanner` |
+| `led.fx` | `status` | `off`, `status`, `solid`, `rainbow`, `scanner`, `drive`, `eyes` |
+| `led.color` | `#ff8a00` | Colour for `solid`, `scanner` and `eyes` |
+| `led.eyeRev` | `false` | `eyes`: the chain starts at the rover's right eye |
+| `led.eyeMirror` | `false` | `eyes`: the second eye in the chain is wired the other way round |
 
 The defaults themselves are in `src/config.h`, and the default network list in `setDefaults()` in
 `src/config.cpp`.
@@ -561,6 +563,29 @@ Two NeoPixel strips on J8 (GPIO36 and GPIO37), 40 frames a second.
 **Drive** effect: strip 1 is the front (headlights, bright when armed), strip 2 the rear (tail lights, brighter when
 braking, white reversing lights). The outer quarter of each strip blinks amber as an indicator when turning, and
 everything flashes red on an emergency stop.
+
+**Eyes** effect: the two headlights (4 pixels each) become a pair of eyes. Wire them either as one chain of 8 on
+strip 1 (set strip 1 to 8 and strip 2 to 0: the first 4 are one eye) or one eye per strip (4 and 4). By default the
+first eye is the rover's left one and each eye's pixels run from the rover's left to its right; if the eyes look the
+wrong way, tick *chain starts at the right eye* and/or *second eye wired the other way* on the Lights page. A bright
+pupil slides along each row to look left and right, and the eyelid closes the row towards its middle. The brightness
+setting is the eyes' peak brightness.
+
+| Rover | Eyes |
+|---|---|
+| Reset | Shut, flutter open, glance left and right |
+| Idle | Breathe gently, glance around, blink every few seconds (now and then twice) |
+| Idle, no network | Look around more often and further, as if searching |
+| Someone opens the interface | Double blink and a happy squint |
+| Nothing happening for 45 s | Drowsy: half shut, slow blinks, nodding off and catching itself |
+| Nothing happening for 2 min | Asleep: a slit that breathes slowly. Arming or driving wakes it with a startled blink |
+| Armed, standing still | Brighter and alert, quick small glances |
+| Driving | Look ahead, brighter and more focused with speed |
+| Turning | Look into the turn, the inside eye squints |
+| Hard acceleration / hard braking | Eyes widen / squint for a moment |
+| Reversing | Wider and dimmer, glancing over each shoulder |
+| Armed, commands lost (failsafe) | Amber, darting eyes, one squinted |
+| Emergency stop | Red, narrowed and frowning, pulsing |
 
 ## Working on the interface without hardware
 

@@ -404,6 +404,7 @@
     </div>
     <div class="seg wide" data-cfg="led.fx" role="radiogroup" aria-label="Effect">
       <button type="button" data-v="status">Status</button>
+      <button type="button" data-v="eyes">Eyes</button>
       <button type="button" data-v="drive">Drive lights</button>
       <button type="button" data-v="solid">Solid</button>
       <button type="button" data-v="rainbow">Rainbow</button>
@@ -416,6 +417,10 @@
       <label class="field"><span>Brightness <output class="num" id="brOut"></output></span><input type="range" min="0" max="255" data-cfg="led.br" data-type="int"></label>
       <label class="field"><span>LEDs on strip 1 (GPIO36, front)</span><input type="number" min="0" max="300" data-cfg="led.n.0" data-type="int"></label>
       <label class="field"><span>LEDs on strip 2 (GPIO37, rear)</span><input type="number" min="0" max="300" data-cfg="led.n.1" data-type="int"></label>
+    </div>
+    <div class="form-grid" id="eyeOpts">
+      <label class="field check"><input type="checkbox" data-cfg="led.eyeRev"><span>Eyes: chain starts at the right eye</span></label>
+      <label class="field check"><input type="checkbox" data-cfg="led.eyeMirror"><span>Eyes: second eye wired the other way</span></label>
     </div>
   </div>
 </section>
