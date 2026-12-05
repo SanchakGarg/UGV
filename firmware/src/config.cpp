@@ -58,10 +58,6 @@ void cfgToJson(JsonObject o, bool secrets) {
   c["timeout"] = cfg.cmdTimeoutMs;
   c["max"] = cfg.maxDuty;
   c["ramp"] = cfg.ramp;
-  c["decel"] = cfg.decel;
-  c["brake_duty"] = cfg.brakeDuty;
-  c["brake_ms"] = cfg.brakeMs;
-  c["fs"] = cfg.fsCoast ? "coast" : "brake";
   c["turn"] = cfg.turnGain;
 
   JsonObject m = o["mot"].to<JsonObject>();
@@ -192,17 +188,6 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
     if (takeNum(c["timeout"], cfg.cmdTimeoutMs, 100, 5000)) ch |= CH_CTRL;
     if (takeNum(c["max"], cfg.maxDuty, 0.05, 1.0)) ch |= CH_CTRL;
     if (takeNum(c["ramp"], cfg.ramp, 0.2, 50.0)) ch |= CH_CTRL;
-    if (takeNum(c["decel"], cfg.decel, 0.2, 50.0)) ch |= CH_CTRL;
-    if (takeNum(c["brake_duty"], cfg.brakeDuty, 0.0, 0.5)) ch |= CH_CTRL;
-    if (takeNum(c["brake_ms"], cfg.brakeMs, 0, 60000)) ch |= CH_CTRL;
-    if (c["fs"].is<const char*>()) {
-      const char* f = c["fs"];
-      bool nv = !strcmp(f, "coast");
-      if ((nv || !strcmp(f, "brake")) && nv != cfg.fsCoast) {
-        cfg.fsCoast = nv;
-        ch |= CH_CTRL;
-      }
-    }
     if (takeNum(c["turn"], cfg.turnGain, 0.1, 1.0)) ch |= CH_CTRL;
   }
 

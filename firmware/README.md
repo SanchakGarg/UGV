@@ -193,24 +193,9 @@ Every open interface shows the same settings: a change made on one is pushed to 
 - **Disarmed at power-up.** R2 holds `MOTOR_EN` (GPIO8) low while the ESP32 boots, and the firmware keeps it low
   until you arm. GPIO43 toggles with the boot log while the drivers are still disabled.
 - **Failsafe:** while armed, if no drive command arrives for `ctrl.timeout` ms (500 by default), every motor is
-  brought to zero. With `ctrl.fs` = `brake` (default) the motors slow down along `ctrl.decel` and then brake, so a
-  rover that loses its link stops and holds on a slope. With `coast` the drivers are disabled at once and the rover
-  rolls to a stop. The board stays armed and the status LEDs blink amber. Anything that drives the rover has to
+  brought to zero. The board stays armed and the status LEDs blink amber. Anything that drives the rover has to
   repeat its command faster than that.
-- **Ramp:** duty rises by at most `ctrl.ramp` per second (4 = zero to full in 250 ms) and falls by at most
-  `ctrl.decel` per second (3). Reversing slows to zero first.
-- **Stopping and braking:** lowering the duty while a motor still turns brakes it regeneratively, so `ctrl.decel`
-  sets how hard the rover slows down. Once a stopping motor's duty falls below `ctrl.brake_duty` (0.10), it is set to
-  zero: with `MOTOR_EN` high and both PWM inputs low, the BTS7960 turns on both low-side FETs and shorts the motor
-  (dynamic brake). Doing this only at low speed keeps the braking current small. A stopped, armed rover holds this
-  brake, so it does not roll on a slope. With `ctrl.brake_ms` above 0 the brake is released after that many ms of
-  standstill and the motors coast (`MOTOR_EN` low). Disarm and emergency stop always coast.
-- **Coasting is all or nothing:** one `MOTOR_EN` line enables all four drivers, so the firmware only coasts when
-  every motor is stopped (or on failsafe/disarm/emergency stop).
-- **Braking current is not measured.** The IS pin only senses the high-side FET, so it reads about zero while a motor
-  brakes through the low side or regenerates. `ctrl.decel` and `ctrl.brake_duty` are what limit braking current. A
-  driver fault (IS at `mot.fault_v`) while braking is still seen: all motors are released to coast, which also clears
-  the BTS7960's latch, until the next drive command.
+- **Ramp:** duty changes by at most `ctrl.ramp` per second (4 = zero to full in 250 ms).
 - **Over-current:** a motor above `mot.trip` amps (25 A) for 150 ms triggers an emergency stop, with the motor and
   current as the reason.
 - **Emergency stop:** cuts every output, pulls `MOTOR_EN` low and stays latched until someone arms. The reason is
@@ -218,8 +203,8 @@ Every open interface shows the same settings: a change made on one is pushed to 
 - **Who may drive:** `ctrl.src` limits motion commands to one link (`web`, `usb`, `uart`, `can` or `i2c`; `any` by
   default). Stop and disarm are always accepted from every link. HTTP counts as `web`.
 - **Driver state per motor:** `off` (disabled in settings), `idle`, `running`, `no load` (duty of 25 % or more but
-  under 0.1 A for 500 ms, so the motor is probably unplugged), `FAULT` (the BTS7960's IS pin reports a latched fault),
-  `probing`, `braking` (armed, stopped, driver shorting the motor) and `coasting` (armed, stopped, drivers off).
+  under 0.1 A for 500 ms, so the motor is probably unplugged), `FAULT` (the BTS7960's IS pin reports a latched fault)
+  and `probing`.
 - **Probe** sends one motor a 25 % pulse for 300 ms and reports whether it drew current. It works while disarmed and
   briefly enables the drivers, so **lift the wheels** first. It refuses while the motors are moving or an emergency
   stop is latched.
@@ -315,14 +300,13 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
   "t": "tel", "up": 81234,                // ms since boot
   "arm": true, "es": false,               // armed; emergency stop (then "why" holds the reason)
   "fs": false,                            // failsafe: armed but no recent command
-  "en": true,                             // MOTOR_EN: drivers enabled (false while armed = coasting)
   "src": "web", "lock": "any",            // link that last drove, and who may drive
   "m": {
     "t": [0.4, 0.4, 0.4, 0.4],            // targets, -1..1
     "d": [0.38, 0.38, 0.38, 0.38],        // duty actually applied (after ramp and cap)
     "a": [2.1, 2.3, 1.9, 2.2],            // current, A
     "v": [0.073, 0.08, 0.066, 0.076],     // IS voltage at the ADC, V
-    "s": [2, 2, 2, 2]                     // 0 off, 1 idle, 2 running, 3 no load, 4 fault, 5 probing, 6 braking, 7 coasting
+    "s": [2, 2, 2, 2]                     // 0 off, 1 idle, 2 running, 3 no load, 4 fault, 5 probing
   },
   "imu": {
     "ok": true,
@@ -486,11 +470,7 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `ctrl.src` | `any` | Who may drive: `any`, `web`, `usb`, `uart`, `can`, `i2c` |
 | `ctrl.timeout` | 500 | Failsafe, ms without a command before the motors stop (100-5000) |
 | `ctrl.max` | 1.0 | Duty cap for every motor (0.05-1) |
-| `ctrl.ramp` | 4 | Duty rise per second (0.2-50) |
-| `ctrl.decel` | 3 | Duty fall per second when slowing down (0.2-50) |
-| `ctrl.brake_duty` | 0.10 | A stopping motor below this duty is shorted to brake (0-0.5) |
-| `ctrl.brake_ms` | 0 | Hold the brake this long after stopping, then coast; 0 = hold while armed (0-60000) |
-| `ctrl.fs` | `brake` | On failsafe: `brake` (slow down, then brake) or `coast` (drivers off at once) |
+| `ctrl.ramp` | 4 | Duty change per second (0.2-50) |
 | `ctrl.turn` | 0.7 | How hard "turn" pulls the sides apart in arcade mode (0.1-1) |
 | `mot.freq` | 20000 | PWM frequency, Hz (1000-25000) |
 | `mot.inv` | `[false, false, false, false]` | Reverse a motor |
@@ -640,7 +620,7 @@ talks to the network runs on core 0. Interrupts (PWM, ADC, USB, UART, CAN, I2C) 
 | `src/main.cpp` | Start-up, the main loop (core 1) and the BOOT button |
 | `src/pins.h` | Pin map, from the board's netlist |
 | `src/config.*` | Settings: defaults, JSON load / save / patch with range checks |
-| `src/motors.*` | The 1 kHz motor task: PWM (LEDC, 20 kHz, 10-bit), ramp, braking and coasting, failsafe, arming, current sense, fault and no-load detection, probe |
+| `src/motors.*` | The 1 kHz motor task: PWM (LEDC, 20 kHz, 10-bit), ramp, failsafe, arming, current sense, fault and no-load detection, probe |
 | `src/sensors.*` | BNO055 and INA226 on a task on core 0, IMU calibration storage, I2C scan |
 | `src/comms.*` | The JSON protocol, the text CLI, telemetry, and which link gets what |
 | `src/port.*` | Expansion port: UART, CAN (TWAI), I2C slave, GPIO35 |

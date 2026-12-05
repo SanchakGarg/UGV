@@ -27,10 +27,6 @@ struct Config {
   uint16_t cmdTimeoutMs = 500;  // no command for this long = stop (failsafe)
   float maxDuty = 1.0f;         // 0..1 cap on every motor
   float ramp = 4.0f;            // duty change per second (4 = 0 -> full in 250 ms)
-  float decel = 3.0f;           // duty change per second when slowing down: limits the regenerative braking current
-  float brakeDuty = 0.10f;      // while stopping, below this duty the motor is shorted (dynamic brake)
-  uint16_t brakeMs = 0;         // once stopped, hold the brake this long and then coast; 0 = hold while armed
-  bool fsCoast = false;         // failsafe: false = ramp down and brake, true = drivers off at once (coast)
   float turnGain = 0.7f;        // arcade mixing: how hard "turn" pulls the sides apart
 
   // Motors (index 0..3 = M1..M4)

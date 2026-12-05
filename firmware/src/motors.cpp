@@ -23,13 +23,6 @@ static uint32_t lastCmdMs = 0, lastUs = 0, lastSenseUs = 0;
 static bool isArmed = false, isEstop = false, inFailsafe = false;
 static String estopWhy;
 
-// Stopping. With MOTOR_EN high and both PWM inputs low, each BTS7960 turns on both low-side FETs: the motor terminals
-// are shorted and the motor brakes. With MOTOR_EN low every FET is off and the motor coasts. EN is shared by all four
-// drivers, so coasting is all or nothing.
-static bool enOn = false;         // MOTOR_EN as last written
-static uint32_t zeroSinceMs = 0;  // all motors braked since (0 = something is moving or about to)
-static bool brakeFault = false;   // a driver reported a fault while braking: coast until the next drive command
-
 // The control step runs in its own task (see task()); everything else calls in from the main loop.
 // One recursive mutex guards the state above, so public functions can call each other.
 static SemaphoreHandle_t lock;
@@ -55,10 +48,7 @@ static float probeDoneAmps = 0;
 static inline uint8_t chL(int i) { return i * 2; }
 static inline uint8_t chR(int i) { return i * 2 + 1; }
 
-static void writeEn(bool on) {
-  enOn = on;
-  digitalWrite(pins::MOTOR_EN, on ? HIGH : LOW);
-}
+static void writeEn(bool on) { digitalWrite(pins::MOTOR_EN, on ? HIGH : LOW); }
 
 static void out(int i, float d) {
   if (cfg.inv[i]) d = -d;
@@ -109,8 +99,6 @@ bool arm() {
   estopWhy = "";
   for (int i = 0; i < 4; i++) target[i] = duty[i] = 0;
   lastCmdMs = millis();
-  zeroSinceMs = 0;
-  brakeFault = false;
   if (!isArmed) logi("Motors armed");
   isArmed = true;
   writeEn(true);
@@ -217,7 +205,6 @@ void tel(Tel& t) {
     t.st[i] = st[i];
   }
   t.armed = isArmed;
-  t.en = enOn;
   t.estop = isEstop;
   t.failsafe = inFailsafe;
 }
@@ -293,15 +280,7 @@ static void sense(uint32_t nowMs) {
     uint8_t s;
     if (!cfg.motEn[i]) s = ST_OFF;
     else if (probeM == i) s = ST_PROBE;
-    else if (driving && isVF[i] >= cfg.faultVolts) {
-      s = ST_FAULT;
-      // The IS pin only senses the high-side FET, so braking current (low side) is invisible to it, but a latched
-      // overload or over-temperature fault still shows. Release the brake: EN low also clears the driver's latch.
-      if (isArmed && enOn && duty[i] == 0 && !brakeFault) {
-        brakeFault = true;
-        logw("M%d driver fault while braking: releasing all motors to coast", i + 1);
-      }
-    } else if (isArmed && duty[i] == 0) s = enOn ? ST_BRAKE : ST_COAST;
+    else if (driving && isVF[i] >= cfg.faultVolts) s = ST_FAULT;
     else if (isArmed && fabsf(duty[i]) >= OPEN_DUTY && ampsF[i] < OPEN_AMPS) {
       if (!openSince[i]) openSince[i] = nowMs;
       s = (nowMs - openSince[i] > OPEN_MS) ? ST_OPEN : ST_RUN;
@@ -348,37 +327,16 @@ static void step() {
   inFailsafe = isArmed && (nowMs - lastCmdMs > cfg.cmdTimeoutMs);
   if (inFailsafe)
     for (int i = 0; i < 4; i++) target[i] = 0;
-  bool fsCoast = inFailsafe && cfg.fsCoast;  // failsafe set to coast: let go at once instead of ramping
 
-  float up = cfg.ramp * dt, down = cfg.decel * dt;
-  bool still = true;  // every motor braked and told to stay so
+  float step = cfg.ramp * dt;
   for (int i = 0; i < 4; i++) {
     float t = (isArmed && cfg.motEn[i]) ? target[i] * cfg.maxDuty : 0;
     if (fabsf(t) < cfg.deadband) t = 0;
-    float d = duty[i];
-    if (!isArmed || fsCoast) d = 0;
-    else if (d != 0 && (t * d <= 0 || fabsf(t) < fabsf(d))) {
-      // Slowing down (or reversing, which slows to zero first). Lowering the duty while the motor still turns
-      // brakes it regeneratively, so the rate is cfg.decel. Once it is slow, short it to finish the stop.
-      float floor = t * d > 0 ? fabsf(t) : 0;
-      float mag = fmaxf(fabsf(d) - down, floor);
-      if (floor == 0 && mag <= cfg.brakeDuty) mag = 0;
-      d = copysignf(mag, d);
-    } else if (d < t) d = fminf(d + up, t);
-    else if (d > t) d = fmaxf(d - up, t);
-    duty[i] = d;
-    if (d != 0 || t != 0) still = false;
+    if (!isArmed) duty[i] = 0;
+    else if (duty[i] < t) duty[i] = fminf(duty[i] + step, t);
+    else if (duty[i] > t) duty[i] = fmaxf(duty[i] - step, t);
+    out(i, duty[i]);
   }
-
-  if (isArmed) {
-    if (!still) {
-      zeroSinceMs = 0;
-      brakeFault = false;
-    } else if (!zeroSinceMs) zeroSinceMs = nowMs | 1;
-    bool coast = fsCoast || brakeFault || (cfg.brakeMs && zeroSinceMs && nowMs - zeroSinceMs >= cfg.brakeMs);
-    if (enOn == coast) writeEn(!coast);  // EN goes high before any duty is applied below
-  }
-  for (int i = 0; i < 4; i++) out(i, duty[i]);
 }
 
 // 1 kHz on core 1, above the main loop and the Wi-Fi event task: Wi-Fi calls, flash writes or a slow client can stall the main loop,

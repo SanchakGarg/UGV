@@ -22,8 +22,7 @@ T0 = time.time()
 cfg = {
     "name": "tink",
     "wifi": {"nets": [{"ssid": "HomeHub", "lock": True}], "ap_ssid": "Tink", "ap_lock": False, "timeout": 12},
-    "ctrl": {"src": "any", "timeout": 500, "max": 1, "ramp": 4, "decel": 3, "brake_duty": 0.1, "brake_ms": 0,
-             "fs": "brake", "turn": 0.7},
+    "ctrl": {"src": "any", "timeout": 500, "max": 1, "ramp": 4, "turn": 0.7},
     "mot": {"freq": 20000, "inv": [False] * 4, "side": [0, 1, 0, 1], "en": [True] * 4,
             "apv": 28.9, "trip": 25, "fault_v": 1.3, "deadband": 0.02},
     "port": {"mode": "uart", "baud": 115200, "can_kbps": 500, "i2c_addr": 66, "can_cmd": 256, "can_tel": 384, "tel_hz": 10},
@@ -54,13 +53,13 @@ def telemetry():
     q = [cr * cp * cy + sr * sp * sy, cr * sp * cy + sr * cp * sy, sr * cp * cy - cr * sp * sy, cr * cp * sy - sr * sp * cy]
     duty = state["duty"]
     amps = [abs(d) * 6 + random.uniform(0, 0.08) for d in duty]
-    st = [2 if abs(d) > 0.02 else (6 if state["arm"] else 1) for d in duty]
+    st = [2 if abs(d) > 0.02 else 1 for d in duty]
     if state["arm"] and abs(duty[3]) > 0.25:
         st[3], amps[3] = 3, 0.01  # pretend M4 is unplugged
     v = 11.8 - sum(amps) * 0.03 + math.sin(t) * 0.02
     a = sum(amps) + 0.35
     return {
-        "t": "tel", "up": int(t * 1000), "arm": state["arm"], "en": state["arm"], "es": state["es"], "why": state["why"],
+        "t": "tel", "up": int(t * 1000), "arm": state["arm"], "es": state["es"], "why": state["why"],
         "fs": state["arm"] and time.time() - state["last"] > 0.5, "src": state["src"], "lock": cfg["ctrl"]["src"],
         "m": {"t": state["target"], "d": [round(d, 2) for d in duty], "a": [round(x, 2) for x in amps],
               "v": [round(x / cfg["mot"]["apv"], 3) for x in amps], "s": st},
@@ -88,15 +87,8 @@ async def ticker():
         for i in range(4):
             tgt = state["target"][i] * cfg["ctrl"]["max"] if state["arm"] else 0
             d = state["duty"][i]
-            if d != 0 and (tgt * d <= 0 or abs(tgt) < abs(d)):  # slowing: decel ramp, then brake
-                floor = abs(tgt) if tgt * d > 0 else 0
-                mag = max(abs(d) - cfg["ctrl"]["decel"] * dt, floor)
-                if floor == 0 and mag <= cfg["ctrl"]["brake_duty"]:
-                    mag = 0
-                state["duty"][i] = math.copysign(mag, d)
-            else:
-                step = cfg["ctrl"]["ramp"] * dt
-                state["duty"][i] = min(d + step, tgt) if d < tgt else max(d - step, tgt)
+            step = cfg["ctrl"]["ramp"] * dt
+            state["duty"][i] = min(d + step, tgt) if d < tgt else max(d - step, tgt)
         msg = json.dumps(telemetry())
         for ws in list(clients):
             try:
