@@ -74,6 +74,7 @@ void cfgToJson(JsonObject o, bool secrets) {
   m["trip"] = cfg.tripAmps;
   m["fault_v"] = cfg.faultVolts;
   m["deadband"] = cfg.deadband;
+  m["min_duty"] = cfg.minDuty;
 
   JsonObject p = o["port"].to<JsonObject>();
   p["mode"] = portModeName(cfg.portMode);
@@ -203,6 +204,7 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
     if (takeNum(m["trip"], cfg.tripAmps, 0.5, 60.0)) ch |= CH_MOTOR;
     if (takeNum(m["fault_v"], cfg.faultVolts, 0.3, 3.1)) ch |= CH_MOTOR;
     if (takeNum(m["deadband"], cfg.deadband, 0.0, 0.3)) ch |= CH_MOTOR;
+    if (takeNum(m["min_duty"], cfg.minDuty, 0.0, 0.6)) ch |= CH_MOTOR;
   }
 
   JsonObjectConst pt = p["port"];

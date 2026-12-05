@@ -37,7 +37,9 @@ struct Config {
   float ampsPerVolt = 28.9f;  // motor amps per volt at the ESP32 ADC (see README: calibrating current)
   float tripAmps = 25.0f;     // per motor; above this for 150 ms = emergency stop
   float faultVolts = 1.30f;   // ADC volts that mean the BTS7960 has latched a fault / overload
-  float deadband = 0.02f;
+  float deadband = 0.02f;     // commands below this count as zero
+  float minDuty = 0.15f;      // smallest duty that turns a wheel: any nonzero command starts here, so a slow side
+                              // (the inside of a turn) still turns instead of stalling
 
   // Expansion port J6 (GPIO17/18) and the spare GPIO35
   PortMode portMode = PortMode::Uart;

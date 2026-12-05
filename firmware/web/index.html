@@ -181,6 +181,7 @@
     <div class="form-grid">
       <label class="field"><span>PWM frequency (Hz)</span><input type="number" step="1000" min="1000" max="25000" data-cfg="mot.freq"></label>
       <label class="field"><span>Deadband</span><input type="number" step="0.01" min="0" max="0.3" data-cfg="mot.deadband"></label>
+      <label class="field"><span>Minimum duty (wheels start turning)</span><input type="number" step="0.01" min="0" max="0.6" data-cfg="mot.min_duty"></label>
       <label class="field"><span>Current scale (A per ADC volt)</span><input type="number" step="0.1" min="0.1" max="500" data-cfg="mot.apv"></label>
       <label class="field"><span>Trip above (A, per motor)</span><input type="number" step="0.5" min="0.5" max="60" data-cfg="mot.trip"></label>
       <label class="field"><span>Fault level (ADC volts)</span><input type="number" step="0.05" min="0.3" max="3.1" data-cfg="mot.fault_v"></label>

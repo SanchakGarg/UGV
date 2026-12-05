@@ -24,7 +24,7 @@ cfg = {
     "wifi": {"nets": [{"ssid": "HomeHub", "lock": True}], "ap_ssid": "Tink", "ap_lock": False, "timeout": 12},
     "ctrl": {"src": "any", "timeout": 500, "max": 1, "ramp": 4, "turn": 0.7},
     "mot": {"freq": 20000, "inv": [False] * 4, "side": [0, 1, 0, 1], "en": [True] * 4,
-            "apv": 28.9, "trip": 25, "fault_v": 1.3, "deadband": 0.02},
+            "apv": 28.9, "trip": 25, "fault_v": 1.3, "deadband": 0.02, "min_duty": 0.15},
     "port": {"mode": "uart", "baud": 115200, "can_kbps": 500, "i2c_addr": 66, "can_cmd": 256, "can_tel": 384, "tel_hz": 10},
     "io35": "off",
     "imu": {"en": True, "rot": 0, "z": 1},
@@ -85,7 +85,9 @@ async def ticker():
         if state["arm"] and time.time() - state["last"] > cfg["ctrl"]["timeout"] / 1000:
             state["target"] = [0.0] * 4
         for i in range(4):
-            tgt = state["target"][i] * cfg["ctrl"]["max"] if state["arm"] else 0
+            c = state["target"][i] if state["arm"] else 0
+            lo = min(cfg["mot"]["min_duty"], cfg["ctrl"]["max"])
+            tgt = math.copysign(lo + abs(c) * (cfg["ctrl"]["max"] - lo), c) if abs(c) >= cfg["mot"]["deadband"] else 0
             d = state["duty"][i]
             step = cfg["ctrl"]["ramp"] * dt
             state["duty"][i] = min(d + step, tgt) if d < tgt else max(d - step, tgt)

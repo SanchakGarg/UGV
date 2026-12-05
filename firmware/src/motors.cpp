@@ -330,8 +330,13 @@ static void step() {
 
   float step = cfg.ramp * dt;
   for (int i = 0; i < 4; i++) {
-    float t = (isArmed && cfg.motEn[i]) ? target[i] * cfg.maxDuty : 0;
-    if (fabsf(t) < cfg.deadband) t = 0;
+    // Command (-1..1) to duty: below the deadband is zero, anything else maps onto min duty..max duty, so the
+    // smallest command still overcomes the motor's friction.
+    float c = (isArmed && cfg.motEn[i]) ? target[i] : 0, mag = fabsf(c), t = 0;
+    if (mag >= cfg.deadband) {
+      float lo = fminf(cfg.minDuty, cfg.maxDuty);
+      t = copysignf(lo + mag * (cfg.maxDuty - lo), c);
+    }
     if (!isArmed) duty[i] = 0;
     else if (duty[i] < t) duty[i] = fminf(duty[i] + step, t);
     else if (duty[i] > t) duty[i] = fmaxf(duty[i] - step, t);

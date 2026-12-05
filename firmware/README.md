@@ -480,6 +480,7 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `mot.trip` | 25 | Over-current trip per motor, A |
 | `mot.fault_v` | 1.30 | ADC volts read as a driver fault |
 | `mot.deadband` | 0.02 | Targets below this count as zero |
+| `mot.min_duty` | 0.15 | Smallest duty that turns a wheel. Any nonzero target maps onto `mot.min_duty`..`ctrl.max`, so the inside wheels of a turn keep turning instead of stalling. Set it to the duty where the stiffest wheel just starts to turn on the ground |
 | `port.mode` | `uart` | Expansion port: `off`, `uart`, `can`, `i2c` |
 | `port.baud` | 115200 | UART baud (1200-2000000) |
 | `port.can_kbps` | 500 | 25, 50, 100, 125, 250, 500, 800 or 1000 |
