@@ -56,7 +56,7 @@ robot and the ROS URDF are built from it.
 
 ## What you need
 
-- **Computer:** a Linux PC with an NVIDIA RTX GPU, Ampere (RTX 30xx) or newer. Ubuntu 24.04, 32 GB RAM or more.
+- **Computer:** a Linux PC with an NVIDIA RTX GPU, Ampere (RTX 30xx) or newer. Ubuntu 24.04, 32 GB RAM or more. Windows 11 + WSL2 also works, see [Running on Windows + WSL](#running-on-windows--wsl).
 - **NVIDIA driver 595 or newer.** Isaac ROS 4.6 needs CUDA 13.2.
 - **[Isaac Sim 6.2](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/installation/index.html):** the workstation
   install, giving a folder with `python.sh`. Below it's assumed to be `~/isaacsim`.
@@ -141,17 +141,143 @@ python3 -m venv --system-site-packages ~/rerun_venv
 ~/rerun_venv/bin/rerun --version        # the viewer must be this same version
 ```
 
-1. Start the viewer, either with `~/rerun_venv/bin/rerun` or with a same-version `rerun` on the machine with the
-   screen. It listens on TCP 9876.
-2. Start the bringup with the bridge:
+1. Start the bringup with the bridge:
    ```bash
    ros2 launch ugv_sim bringup.launch.py rerun:=true rerun_python:=$HOME/rerun_venv/bin/python
    ```
-   Add `rviz:=false` to use Rerun alone.
-3. To record a run to a file instead of streaming it, then open it later with `rerun run.rrd`:
+   - Add `rviz:=false` to use Rerun alone.
+   - The bridge opens a viewer when none is running.
+   - If a viewer is already listening on TCP 9876, the bridge connects to it instead. That viewer can be a
+     same-version `rerun` on another machine, such as Windows.
+2. To record a run to a file instead of streaming it, then open it later with `rerun run.rrd`:
    ```bash
    ~/rerun_venv/bin/python $(ros2 pkg prefix ugv_sim)/lib/ugv_sim/rerun_bridge --ros-args -p save:=run.rrd
    ```
+
+## Running on Windows + WSL
+
+Isaac Sim runs natively on Windows, and the ROS 2 side runs in WSL2 (Ubuntu 24.04). This was tested on
+Windows 11, with Isaac Sim at `D:\isaacsim` and the repo at `D:\Makerspace\UGV`. Change those paths to match your
+machine. NVIDIA doesn't support Isaac ROS on WSL, so use `vslam:=rtabmap`.
+
+### One-time setup
+
+**1. Mirrored networking.** Windows and WSL share localhost.
+
+In PowerShell (as administrator):
+```powershell
+Set-Content -Path "$env:USERPROFILE\.wslconfig" -Value "[wsl2]`nnetworkingMode=mirrored"
+Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
+wsl --shutdown
+```
+Check it with `wslinfo --networking-mode` in WSL. It should print `mirrored`.
+
+**2. A Fast DDS profile both sides read** (`D:\ros\fastdds.xml`).
+
+This profile works around two limits of mirrored mode:
+- Multicast from Windows doesn't reach WSL. So discovery uses fixed peers on 127.0.0.1.
+- UDP packets over about 1500 bytes are lost. So messages are cut into 1400-byte pieces; without that, camera
+  images never arrive.
+
+In WSL:
+```bash
+mkdir -p /mnt/d/ros && cat > /mnt/d/ros/fastdds.xml <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_localhost</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList><address>127.0.0.1</address></interfaceWhiteList>
+      <maxInitialPeersRange>32</maxInitialPeersRange>
+      <sendBufferSize>16777216</sendBufferSize>
+      <receiveBufferSize>16777216</receiveBufferSize>
+      <maxMessageSize>1400</maxMessageSize>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="localhost_participant" is_default_profile="true">
+    <rtps>
+      <userTransports><transport_id>udp_localhost</transport_id></userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+      <builtin>
+        <initialPeersList>
+          <locator><udpv4><address>127.0.0.1</address></udpv4></locator>
+        </initialPeersList>
+      </builtin>
+    </rtps>
+  </participant>
+</profiles>
+EOF
+```
+
+**3. ROS settings in WSL**, plus bigger UDP buffers:
+```bash
+cat >> ~/.bashrc <<'EOF'
+source /opt/ros/jazzy/setup.bash
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_DOMAIN_ID=0
+export FASTRTPS_DEFAULT_PROFILES_FILE=/mnt/d/ros/fastdds.xml
+EOF
+echo -e "net.core.rmem_max=33554432\nnet.core.wmem_max=33554432" | sudo tee /etc/sysctl.d/90-ros-udp.conf
+sudo sysctl --system
+```
+
+**4. The same ROS settings on Windows.** In Command Prompt, then open a new window so they take effect:
+```bat
+setx RMW_IMPLEMENTATION rmw_fastrtps_cpp
+setx ROS_DOMAIN_ID 0
+setx ROS_DISTRO jazzy
+setx FASTRTPS_DEFAULT_PROFILES_FILE D:\ros\fastdds.xml
+```
+Also install the latest Microsoft Visual C++ Redistributable (x64). Isaac warns if it's too old.
+
+**5. Packages and workspace in WSL.** Install the ROS packages from [What you need](#what-you-need), with
+RTAB-Map instead of Isaac ROS. Then build:
+```bash
+mkdir -p ~/ugv_ws/src && ln -s /mnt/d/Makerspace/UGV/simulation/ros2_ws/src/ugv_sim ~/ugv_ws/src/ugv_sim
+cd ~/ugv_ws && colcon build --symlink-install
+```
+If you want the Rerun viewer, also create `~/rerun_venv` as described in
+[Rerun viewer (optional)](#rerun-viewer-optional).
+
+### Every run
+
+**Terminal 1: simulator** (Windows Command Prompt, not PowerShell). Wait until it prints the `go_to_goal`
+line:
+```bat
+set "PATH=D:\isaacsim\exts\isaacsim.ros2.core\jazzy\lib;%PATH%"
+D:\isaacsim\python.bat D:\Makerspace\UGV\simulation\isaac\run_sim.py
+```
+
+**Terminal 2: VSLAM + Nav2 + Rerun** (WSL). Wait for the `Odom: quality=...` lines and for Nav2 to start
+(about 10 s):
+```bash
+cd ~/ugv_ws && source install/setup.bash
+ros2 daemon stop
+ros2 launch ugv_sim bringup.launch.py vslam:=rtabmap rviz:=false rerun:=true rerun_python:=$HOME/rerun_venv/bin/python
+```
+- **RViz instead of Rerun:** drop `rviz:=false rerun:=true rerun_python:=...`.
+- **Both:** drop only `rviz:=false`.
+
+**Terminal 3: drive to the goal** (WSL):
+```bash
+cd ~/ugv_ws && source install/setup.bash
+ros2 run ugv_sim go_to_goal
+```
+
+**To stop:** press Ctrl+C in terminals 3 and 2, then close the Isaac window.
+
+**After a `git pull`** that adds new commands or files, run `cd ~/ugv_ws && colcon build --symlink-install` again.
+
+### If something doesn't connect
+
+| Symptom | Cause / fix |
+|---|---|
+| `ros2 topic list` in WSL shows only `/parameter_events`, `/rosout` | The two sides use different DDS settings. Check that `echo %FASTRTPS_DEFAULT_PROFILES_FILE%` in the Isaac Command Prompt prints `D:\ros\fastdds.xml` (open a new window after `setx`). Then run `ros2 daemon stop` |
+| `/clock` and `camera_info` arrive but `/oak/left/image_rect` has no rate | `maxMessageSize 1400` is missing from the profile. Restart the sim and the bringup after adding it |
+| RTAB-Map says "Did not receive data since 5 seconds" | Same as the row above. Also check the simulation is playing in the Isaac window |
+| `The filename, directory name, or volume label syntax is incorrect` | A PowerShell command (`$env:...`) was typed into Command Prompt, or a Command Prompt command (`%...%`) into PowerShell |
+| Isaac log shows `[ext: isaacsim.ros2.bridge…] shutdown` right after `[ugv] first app update`, then "Simulation App Shutting Down" | Isaac was started from PowerShell, so the `set "PATH=…"` line did nothing. Use Command Prompt, or in PowerShell run `$env:PATH = "D:\isaacsim\exts\isaacsim.ros2.core\jazzy\lib;$env:PATH"` first |
 
 ## Options
 

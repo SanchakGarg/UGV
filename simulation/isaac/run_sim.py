@@ -82,6 +82,17 @@ for ext in EXTENSIONS:
         carb.log_warn(f"[ugv] could not enable extension {ext}")
 step("first app update")
 app.update()
+# On Windows the ROS bridge can drop out here (seen when Isaac was started from PowerShell, where the
+# `set PATH=...jazzy\lib` line has no effect). Re-enable it once and say why if it won't stay up.
+if not ext_mgr.is_extension_enabled("isaacsim.ros2.bridge"):
+    log("WARNING: the ROS 2 bridge was shut down during startup; re-enabling it")
+    ext_mgr.set_extension_enabled_immediate("isaacsim.ros2.bridge", True)
+    app.update()
+    if not ext_mgr.is_extension_enabled("isaacsim.ros2.bridge"):
+        log("ERROR: the ROS 2 bridge won't stay enabled. On Windows start Isaac from Command Prompt (not "
+            "PowerShell) after: set \"PATH=<isaacsim>\\exts\\isaacsim.ros2.core\\jazzy\\lib;%PATH%\"")
+        app.close()
+        sys.exit(1)
 
 step("importing ugv_isaac")
 from ugv_isaac import city_usd, layout, params, pedestrians, robot_usd, ros_graph, textures  # noqa: E402
@@ -220,5 +231,12 @@ def main():
 
 try:
     main()
+except BaseException:  # print it ourselves: app.close() can end the process before Python reports it
+    _step["done"] = True
+    log(f"FAILED during '{_step['name']}':")
+    traceback.print_exc()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    raise
 finally:
     app.close()

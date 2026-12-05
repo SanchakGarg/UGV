@@ -1,7 +1,7 @@
 """Stream the sim run to a Rerun viewer (https://rerun.io), alongside or instead of RViz.
 
-    rerun                                   # start the viewer first (Windows, Mac or Linux)
     ros2 run ugv_sim rerun_bridge           # or: ros2 launch ugv_sim bringup.launch.py rerun:=true
+                                            # opens a viewer unless one already listens on 9876
     ros2 run ugv_sim rerun_bridge --ros-args -p save:=run.rrd    # record to a file instead
 
 What it shows, all on the simulation clock (timeline "sim"):
@@ -14,6 +14,8 @@ Needs `pip install rerun-sdk` here and the same version of the viewer wherever i
 listens on TCP 9876; from WSL (mirrored networking) 127.0.0.1 reaches a viewer running on Windows.
 """
 import math
+import os
+import sys
 
 import numpy as np
 import rclpy
@@ -52,6 +54,26 @@ def log_scalar(path: str, v: float):
     rr.log(path, rr.Scalars(v) if hasattr(rr, "Scalars") else rr.Scalar(v))
 
 
+def spawn_viewer(url: str) -> bool:
+    """Start a local viewer, or just connect if one already listens on the port. The `rerun` binary
+    next to this python (e.g. ~/rerun_venv/bin/rerun) is used when it isn't on PATH."""
+    port = 9876
+    try:
+        port = int(url.split("//")[-1].split("/")[0].rsplit(":", 1)[1])
+    except (IndexError, ValueError):
+        pass
+    exe = os.path.join(os.path.dirname(sys.executable), "rerun")
+    kw = {"port": port, "connect": True}
+    if os.path.exists(exe):
+        kw["executable_path"] = exe
+    try:
+        rr.spawn(**kw)
+    except TypeError:  # older SDK without executable_path
+        kw.pop("executable_path", None)
+        rr.spawn(**kw)
+    return True
+
+
 def connect(url: str):
     if hasattr(rr, "connect_grpc"):
         rr.connect_grpc(url)
@@ -76,6 +98,7 @@ class RerunBridge(Node):
         super().__init__("rerun_bridge", parameter_overrides=[Parameter("use_sim_time", Parameter.Type.BOOL, True)])
         url = self.declare_parameter("connect", "rerun+http://127.0.0.1:9876/proxy").value
         save = self.declare_parameter("save", "").value
+        spawn = self.declare_parameter("spawn", True).value
         self.image_period = 1.0 / max(0.1, self.declare_parameter("image_hz", 5.0).value)
         self.cloud_period = 1.0 / max(0.1, self.declare_parameter("cloud_hz", 2.0).value)
         self.max_points = int(self.declare_parameter("max_points", 20000).value)
@@ -86,6 +109,9 @@ class RerunBridge(Node):
         if save:
             rr.save(save)
             self.get_logger().info(f"recording to {save}")
+        elif spawn:
+            spawn_viewer(url)
+            self.get_logger().info("streaming to the Rerun viewer (started it if none was running)")
         else:
             connect(url)
             self.get_logger().info(f"streaming to the Rerun viewer at {url}")
