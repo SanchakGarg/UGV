@@ -56,8 +56,8 @@ body {
     var(--plate);
   display: grid;
   grid-template-columns: 92px 1fr;
-  grid-template-rows: auto auto 1fr;
-  grid-template-areas: "bar bar" "banner banner" "rail main";
+  grid-template-rows: auto auto auto 1fr;
+  grid-template-areas: "bar bar" "banner banner" "demo demo" "rail main";
   -webkit-font-smoothing: antialiased;
 }
 button, input, select { font: inherit; color: inherit; }
@@ -492,13 +492,13 @@ input[type=range] { width: 100%; accent-color: var(--signal); height: 28px; }
 /* ---------------------------------------------------------------- connect */
 .connect {
   position: fixed; inset: 0; z-index: 50;
-  display: grid; place-items: center; padding: 20px;
+  display: flex; padding: 20px; overflow-y: auto;
   background: color-mix(in srgb, var(--plate) 70%, transparent);
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 }
 .connect.gone { display: none; }
 .connect-card {
-  width: min(760px, 100%);
+  width: min(760px, 100%); margin: auto;
   display: grid; grid-template-columns: 1fr 1fr; gap: 16px 22px;
   padding: 30px; border-radius: 20px;
   background: var(--plate-hi); border: 1px solid var(--rule); box-shadow: var(--shadow), 0 30px 80px -30px rgba(10,20,40,.45);
@@ -511,6 +511,14 @@ input[type=range] { width: 100%; accent-color: var(--signal); height: 28px; }
 .conn-opt h2 svg { width: 22px; height: 22px; fill: none; stroke: var(--signal); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .conn-opt .sub { margin: 0; }
 .conn-opt button { height: 42px; }
+.conn-demo { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 14px 18px; border-radius: var(--r-plate); border: 1px dashed var(--rule); }
+.conn-demo h2 { font-size: 19px; }
+.conn-demo .sub { margin: 2px 0 0; }
+.conn-demo button { margin-left: auto; height: 40px; }
+.demo-banner { grid-area: demo; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 18px; background: color-mix(in srgb, var(--signal) 14%, var(--plate-hi)); border-bottom: 1px solid color-mix(in srgb, var(--signal) 40%, var(--rule)); font-size: 14px; }
+.demo-banner strong { font: 700 16px var(--f-cond); color: var(--signal); letter-spacing: .04em; text-transform: uppercase; }
+.demo-banner button { margin-left: auto; }
+.link-chip.demo .dot { background: var(--signal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 25%, transparent); }
 .conn-status { grid-column: 1 / -1; min-height: 22px; margin: 0; color: var(--ink-2); }
 .conn-status.err { color: var(--stop); }
 
@@ -639,7 +647,7 @@ body:not(.show-adv) .adv { display: none !important; }
   .chart-row { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
-  body { grid-template-columns: 1fr; grid-template-areas: "bar" "banner" "main"; }
+  body { grid-template-columns: 1fr; grid-template-rows: auto auto auto 1fr; grid-template-areas: "bar" "banner" "demo" "main"; }
   .rail {
     position: fixed; top: auto; bottom: 0; left: 0; right: 0; height: auto; z-index: 30;
     flex-direction: row; overflow-x: auto; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
@@ -650,6 +658,8 @@ body:not(.show-adv) .adv { display: none !important; }
   .rover-plan { grid-template-columns: 1fr 1fr; grid-template-areas: "att att" "m1 m2" "m3 m4"; padding: 18px; gap: 12px; }
   .attitude { min-height: 300px; }
   .two-col, .motor-cards, .connect-card { grid-template-columns: 1fr; }
+  .conn-demo { flex-wrap: wrap; }
+  .conn-demo button { margin-left: 0; width: 100%; }
   .strip3 { grid-template-columns: 1fr; }
   .bar { gap: 10px; padding: 8px 12px; flex-wrap: wrap; }
   .link-chip { order: 3; max-width: none; flex: 1 1 100%; justify-content: center; }

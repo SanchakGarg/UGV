@@ -98,6 +98,173 @@ class SerialLink {
   get label() { return 'USB cable'; }
 }
 
+/* A pretend rover that runs in the browser ("Try the demo" on the connect panel). It answers the same protocol as
+   the firmware with made-up values, so the interface can be explored with no hardware and no server. */
+class MockLink {
+  constructor(h) {
+    this.h = h; this.t0 = performance.now(); this.timer = null; this.hz = 20;
+    this.cfg = {
+      name: 'tink',
+      wifi: { nets: [{ ssid: 'HomeHub', lock: true }], ap_ssid: 'Tink', ap_lock: false, timeout: 12 },
+      ctrl: { src: 'any', timeout: 500, max: 1, ramp: 4, turn: 0.7 },
+      mot: { freq: 20000, inv: [false, false, false, false], pos: [0, 1, 2, 3], en: [true, true, true, true], apv: 28.9, trip: 25, fault_v: 1.3, deadband: 0.02, min_duty: 0.15 },
+      port: { mode: 'uart', baud: 115200, can_kbps: 500, i2c_addr: 66, can_cmd: 256, can_tel: 384, tel_hz: 10 },
+      io35: 'off',
+      imu: { en: true, rot: 0, z: 1 },
+      pwr: { en: true, addr: 64, shunt: 0.1, vmin: 9.9, vmax: 12.6 },
+      led: { n: [16, 16], br: 60, fx: 'status', color: '#ff8a00', eyeRev: false, eyeMirror: false },
+    };
+    this.st = { arm: false, es: false, why: '', target: [0, 0, 0, 0], duty: [0, 0, 0, 0], last: 0, src: '', io: 0, wh: 0 };
+    this.scripts = { lights: '', sensors: '' };
+    this.up = { lights: '', sensors: '' };
+    this.scr = { lights: 'stop', sensors: 'stop' };
+    this.decl = { ver: 1, ui: [], sensors: [] };
+  }
+  get label() { return 'demo rover'; }
+  open() {
+    setTimeout(() => this.h.state('open'), 150);
+    this.timer = setInterval(() => this.tick(), 50);
+  }
+  close() { clearInterval(this.timer); }
+  reply(o) { setTimeout(() => this.h.msg(JSON.parse(JSON.stringify(o))), 15); }
+  now() { return (performance.now() - this.t0) / 1000; }
+
+  tick() {
+    const c = this.cfg, s = this.st, dt = 0.05;
+    if (s.arm && performance.now() - s.last > c.ctrl.timeout) s.target = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      const cmd = s.arm && c.mot.en[i] ? s.target[i] : 0;
+      const lo = Math.min(c.mot.min_duty, c.ctrl.max);
+      const tgt = Math.abs(cmd) >= c.mot.deadband ? Math.sign(cmd) * (lo + Math.abs(cmd) * (c.ctrl.max - lo)) : 0;
+      const d = s.duty[i], step = c.ctrl.ramp * dt;
+      s.duty[i] = d < tgt ? Math.min(d + step, tgt) : Math.max(d - step, tgt);
+    }
+    if (this.hz) this.h.msg(this.tel());
+  }
+
+  tel() {
+    const t = this.now(), s = this.st, c = this.cfg;
+    const l = (s.duty[0] + s.duty[2]) / 2, r = (s.duty[1] + s.duty[3]) / 2;
+    this.yaw = (this.yaw || 0) + (l - r) * 0.08 + 0.004;
+    const yaw = this.yaw, roll = Math.sin(t * 0.9) * 0.05 + (l - r) * 0.08, pitch = Math.sin(t * 0.6) * 0.04 - (l + r) * 0.05;
+    const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cr = Math.cos(roll / 2), sr = Math.sin(roll / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+    const q = [cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy];
+    const amps = s.duty.map((d) => Math.abs(d) * 6 + Math.random() * 0.08);
+    const st = s.duty.map((d, i) => (!c.mot.en[i] ? 0 : Math.abs(d) > 0.02 ? 2 : 1));
+    const a = amps.reduce((x, y) => x + y, 0) + 0.35, v = 11.8 - a * 0.03 + Math.sin(t) * 0.02;
+    s.wh += v * a * 0.05 / 3600;
+    const r2 = (x) => Math.round(x * 100) / 100, r1 = (x) => Math.round(x * 10) / 10;
+    const deg = (x) => (x * 180) / Math.PI;
+    return {
+      t: 'tel', up: Math.round(t * 1000), arm: s.arm, es: s.es, why: s.why,
+      fs: s.arm && performance.now() - s.last > c.ctrl.timeout, src: performance.now() - s.last < 2000 ? s.src : '', lock: c.ctrl.src,
+      m: { t: s.target.map(r2), d: s.duty.map(r2), a: amps.map(r2), v: amps.map((x) => Math.round((x / c.mot.apv) * 1000) / 1000), s: st },
+      imu: {
+        ok: true, q: q.map((x) => Math.round(x * 10000) / 10000), e: [r1(((deg(yaw) % 360) + 360) % 360), r1(deg(roll)), r1(deg(pitch))],
+        g: [r1(Math.cos(t * 0.9) * 3), r1(Math.cos(t * 0.6) * 2), r1((l - r) * 90)], a: [0.1, 0.2, 9.8],
+        l: [0, 0, 0].map(() => r2((Math.random() - 0.5) * 0.3)), m: [r1(22 * Math.cos(yaw)), r1(-22 * Math.sin(yaw)), -40.2],
+        cal: [3, 3, 2, 3], tc: 31, hz: 50, addr: 40, cs: true,
+      },
+      pw: { ok: true, v: r2(v), a: r2(a), w: r1(v * a), wh: r2(s.wh), ah: Math.round((s.wh / 11.7) * 1000) / 1000, pct: Math.round(clamp((v - c.pwr.vmin) / (c.pwr.vmax - c.pwr.vmin), 0, 1) * 100) },
+      net: { state: 'online', ssid: 'HomeHub', ip: '192.168.1.42', rssi: -58, host: `${c.name}.local` },
+      port: { mode: c.port.mode, st: c.port.mode === 'off' ? 'off' : `${c.port.mode.toUpperCase()} (demo)`, rx: 0, tx: 0, err: 0 },
+      io: c.io35 === 'off' ? -1 : s.io,
+      scr: {
+        l: { st: this.scr.lights, us: 310, mem: 9000 }, s: { st: this.scr.sensors, us: 900, mem: 7000 }, ver: this.decl.ver,
+        v: this.decl.sensors.map((_, i) => r2(50 + 40 * Math.sin(t / 3 + i))),
+      },
+      sys: { heap: 201344, hz: 998, gap: 3, ct: 41.5, ws: 1, ctl: { hz: 1000, max: 140, gap: 1060 } },
+    };
+  }
+
+  parseDecl() {
+    const ui = [], sensors = [];
+    const args = (x) => x.split(',').map((a) => a.trim().replace(/^"|"$/g, ''));
+    if (this.scr.lights === 'run') {
+      for (const m of this.scripts.lights.matchAll(/ui\.(slider|color|toggle|button)\(([^)]*)\)/g)) {
+        const a = args(m[2]), u = { id: a[0], label: a[1] || a[0], type: m[1] };
+        if (m[1] === 'slider') { const lo = +a[2] || 0, hi = +a[3] || 1; Object.assign(u, { min: lo, max: hi, v: a[4] != null ? +a[4] : lo, step: a[5] != null ? +a[5] : (hi - lo) / 100 }); }
+        if (m[1] === 'color') u.v = a[2] || '#ffffff';
+        if (m[1] === 'toggle') u.v = a[2] === 'true';
+        ui.push(u);
+      }
+    }
+    if (this.scr.sensors === 'run') {
+      for (const m of this.scripts.sensors.matchAll(/sensor\.add\(([^\n]*)\)/g)) {
+        const a = m[1].split(/,(?![^{]*})/).map((x) => x.trim().replace(/^"|"$/g, ''));
+        const o = { id: a[0], label: a[1] || a[0], unit: a[2] || '', dp: 1 };
+        [['min', 'min'], ['max', 'max'], ['warn_below', 'lo'], ['warn_above', 'hi'], ['decimals', 'dp']].forEach(([k, key]) => {
+          const mm = new RegExp(`${k}\\s*=\\s*(-?[\\d.]+)`).exec(a[3] || '');
+          if (mm) o[key] = +mm[1];
+        });
+        sensors.push(o);
+      }
+    }
+    this.decl = { ver: this.decl.ver + 1, ui, sensors };
+    this.reply({ t: 'script_ui', ...this.decl });
+  }
+
+  send(m) {
+    const s = this.st, c = this.cfg, ack = (ok, msg) => this.reply({ t: 'ack', of: m.t, ok, msg });
+    const merge = (dst, src) => Object.entries(src).forEach(([k, v]) => {
+      if (k === 'ap_pass') dst.ap_lock = !!v;
+      else if (v && typeof v === 'object' && !Array.isArray(v) && dst[k]) merge(dst[k], v);
+      else dst[k] = v;
+    });
+    switch (m.t) {
+      case 'hello':
+        this.hz = m.stream ?? 20;
+        this.reply({ t: 'info', fw: 'demo', board: 'Pretend rover (runs in your browser)', chip: 'none', rev: 0, mac: '00:00:00:00:00:00', flash: 4194304, built: 'demo', link: 'web', cfg: c });
+        this.reply({ t: 'script_ui', ...this.decl });
+        this.reply({ t: 'log', l: 'i', ms: 0, msg: 'This is a demo: a pretend rover in your browser. Nothing here moves a real robot.' });
+        break;
+      case 'ping': this.reply({ t: 'pong', id: m.id }); break;
+      case 'arm': Object.assign(s, { arm: true, es: false, why: '', last: performance.now() }); break;
+      case 'disarm': s.arm = false; break;
+      case 'stop': s.target = [0, 0, 0, 0]; break;
+      case 'estop': Object.assign(s, { arm: false, es: true, why: 'Stop pressed (web)', target: [0, 0, 0, 0] }); break;
+      case 'drive': case 'tank': case 'motors': {
+        s.last = performance.now(); s.src = 'web';
+        if (m.t === 'motors') { s.target = [...(m.d || [0, 0, 0, 0])]; break; }
+        let l, r;
+        if (m.t === 'drive') { const y = m.y || 0, x = (m.x || 0) * c.ctrl.turn; l = y + x; r = y - x; } else { l = m.l || 0; r = m.r || 0; }
+        s.target = c.mot.pos.map((p, i) => clamp((p & 1 ? r : l) * (c.mot.inv[i] ? -1 : 1), -1, 1));
+        break;
+      }
+      case 'cfg':
+        if (m.set) { merge(c, m.set); this.reply({ t: 'cfg', cfg: c }); } else this.reply({ t: 'cfg', cfg: c });
+        break;
+      case 'probe': setTimeout(() => this.reply({ t: 'probe', m: m.m, ok: true, amps: 1.3 }), 350); break;
+      case 'wifi_scan': setTimeout(() => this.reply({ t: 'wifi_scan', nets: [{ ssid: 'HomeHub', rssi: -52, ch: 6, lock: true, saved: true }, { ssid: 'Makerspace', rssi: -64, ch: 11, lock: true, saved: false }] }), 1000); break;
+      case 'i2c_scan': setTimeout(() => this.reply({ t: 'i2c_scan', found: [0x28, 0x40] }), 300); break;
+      case 'io': s.io = m.v ? 1 : 0; break;
+      case 'imu': ack(true, m.op); break;
+      case 'cli': this.reply({ t: 'cli', out: m.line === 'help' ? 'This is the demo rover; the real one answers here.' : `(demo) ${m.line}` }); break;
+      case 'script': {
+        const w = m.w;
+        if (!this.scripts[w] && this.scripts[w] !== '') return ack(false, 'w must be lights or sensors');
+        if (m.op === 'put') {
+          if (!m.part) this.up[w] = '';
+          this.up[w] += m.src || '';
+          if (!m.last) break;
+          this.scripts[w] = this.up[w]; this.scr[w] = 'run';
+          this.parseDecl();
+          ack(true, `${w} script saved and started (demo: the code isn't run)`);
+        } else if (m.op === 'get') this.reply({ t: 'script_src', w, part: 0, last: true, src: this.scripts[w] });
+        else if (m.op === 'run' || m.op === 'stop') {
+          this.scr[w] = m.op === 'run' && this.scripts[w] ? 'run' : 'stop';
+          this.parseDecl(); ack(true, `${m.op} ${w}`);
+        }
+        break;
+      }
+      case 'ui': { const u = this.decl.ui.find((x) => x.id === m.id); if (u && u.type !== 'button') u.v = m.v; break; }
+      case 'script_ui': this.reply({ t: 'script_ui', ...this.decl }); break;
+      case 'reboot': case 'factory': ack(true, 'The demo rover cannot restart'); break;
+      case 'wifi_connect': case 'wifi_forget': case 'ap': case 'can_send': ack(false, 'Not available in the demo'); break;
+    }
+  }
+}
+
 const handlers = {
   state(s, why) {
     if (s === 'open') {
@@ -124,7 +291,9 @@ async function connectWs(host) {
   if (!host) return;
   localStorage.setItem('tink.host', host);
   if (location.protocol === 'https:' && host !== location.host) {
-    connStatus(`This page was opened over https, and browsers don't let such a page talk to the rover (plain ws://). Open http://${host} directly, or run the interface on your own computer (docker compose up ui).`, true);
+    // An https page may not open the rover's plain ws:// link, but the rover serves this same interface itself.
+    connStatus(`Opening the rover's own page at http://${host} ...`);
+    location.href = `http://${host}/`;
     return;
   }
   if (S.link) S.link.close();
@@ -132,6 +301,14 @@ async function connectWs(host) {
   S.link = new WsLink(host, handlers);
   connStatus(`Connecting to ${host}...`);
   setChip('wait', `Connecting to ${host}...`);
+  S.link.open();
+}
+
+function connectDemo() {
+  if (S.link) S.link.close();
+  S.kind = 'mock'; S.everConnected = false;
+  S.link = new MockLink(handlers);
+  connStatus('Starting the demo...');
   S.link.open();
 }
 
@@ -157,7 +334,8 @@ function onMessage(m) {
       hideConnect();
       applyInfo(); applyCfg();
       code.onConnect();
-      toast(`Connected over ${S.kind === 'ws' ? 'Wi-Fi' : 'USB'}`);
+      toast(S.kind === 'mock' ? 'Demo started: a pretend rover in your browser' : `Connected over ${S.kind === 'ws' ? 'Wi-Fi' : 'USB'}`);
+      $('#demoBanner').hidden = S.kind !== 'mock';
       break;
     case 'cfg': S.cfg = m.cfg; applyCfg(); break;
     case 'tel': S.tel = m; S.lastTel = performance.now(); onTelemetry(m); break;
@@ -189,7 +367,7 @@ setInterval(() => {
 }, 2000);
 
 function chipText(stale) {
-  const where = S.kind === 'ws' ? S.link.label : 'USB cable';
+  const where = S.kind === 'ws' ? S.link.label : S.kind === 'mock' ? 'Demo (pretend rover)' : 'USB cable';
   if (stale) return `${where}: no data`;
   return `${where}${S.rtt != null ? `  ${Math.round(S.rtt)} ms` : ''}`;
 }
@@ -205,6 +383,7 @@ function setChip(cls, text) {
   const c = $('#linkChip');
   c.classList.toggle('on', cls === 'on');
   c.classList.toggle('wait', cls === 'wait');
+  c.classList.toggle('demo', S.kind === 'mock');
   $('#linkText').textContent = text;
 }
 
@@ -220,9 +399,15 @@ function initConnect() {
     why.textContent = 'Browsers allow USB only on pages opened from a file or localhost. Open firmware/web/index.html from the repository instead.';
   }
   sb.addEventListener('click', connectSerial);
+  $('#demoBtn').addEventListener('click', connectDemo);
+  $('#demoReal').addEventListener('click', () => { showConnect(); connStatus(''); });
+  if (location.protocol === 'https:') {
+    $('#wsBtn').textContent = "Open the rover's page";
+    $('#wsNote').innerHTML = "This page is on the internet (https), so it can't talk to the rover directly. This opens the rover's own page, which is this same interface. Your device must be on the rover's Wi-Fi.";
+  }
   $('#linkChip').addEventListener('click', () => {
     showConnect();
-    connStatus(S.connected ? `Connected over ${S.kind === 'ws' ? 'Wi-Fi' : 'USB'}. Pick another way to connect, or press Esc to keep it.` : '');
+    connStatus(S.connected ? `Connected ${S.kind === 'mock' ? 'to the demo' : `over ${S.kind === 'ws' ? 'Wi-Fi' : 'USB'}`}. Pick another way to connect, or press Esc to keep it.` : '');
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.everConnected) hideConnect(); });
 
@@ -234,12 +419,17 @@ function initConnect() {
     connectWs(want);
     return;
   }
-  // Served by the rover itself: connect straight back to it.
+  if (new URLSearchParams(location.search).has('demo')) { connectDemo(); return; }
+  // Served by the rover itself: connect straight back to it. Only the rover answers /api/state with telemetry, so a
+  // page hosted anywhere else (a web host, the Docker ui image, the mock server) shows the connect panel instead.
   const h = location.host;
-  if (location.protocol.startsWith('http') && h && !/^(localhost|127\.|\[::1\])/.test(h)) {
-    $('#hostIn').value = h;
-    $('#connLede').textContent = 'Connecting to the rover that served this page...';
-    connectWs(h);
+  if (location.protocol === 'http:' && h) {
+    fetch('/api/state', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+      if (!j || j.t !== 'tel' || S.link) return;
+      $('#hostIn').value = h;
+      $('#connLede').textContent = 'Connecting to the rover that served this page...';
+      connectWs(h);
+    }).catch(() => {});
   }
 }
 

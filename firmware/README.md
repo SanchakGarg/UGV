@@ -683,7 +683,10 @@ It also takes the code block commands: it doesn't run Lua, but reads the `ui.*` 
 the saved source and makes up sensor values, so the Code, Lights and Status pages can be tried. A script containing
 the words `syntax error` is refused, to show the error display.
 
-Any page of the interface can be opened with `?rover=<address>` to connect there straight away.
+Any page of the interface can be opened with `?rover=<address>` to connect there straight away, or `?demo` to start the
+built-in demo. The demo needs no server at all: **Try the demo** on the connect panel runs a pretend rover inside the
+browser (`MockLink` in `app.js`), so it also works from a plain file server or a web host. Only a page served by the
+rover itself (which answers `/api/state`) connects on its own; anywhere else the connect panel comes first.
 
 The interface is plain HTML, CSS and JavaScript with no build step: edit `web/`, reload the page. Rebuild the firmware
 to put the changes on the board.
@@ -705,9 +708,13 @@ docker compose run --rm build     # build the firmware with PlatformIO: .pio/bui
 - **Hosting online** (Render, Railway, Fly...): these build the *last* stage when no target is given, which is
   `mock`, and it listens on `$PORT`. On Render, the `render.yaml` blueprint at the repository root sets it up (or
   create a Docker web service with root directory `firmware`). That gives an online **demo** with the pretend
-  rover. It can't drive the real rover: the page is https, and browsers block an https page from opening the
-  rover's plain `ws://` link (the rover is on your local network anyway). For the real rover, open `http://tink.local`
-  or run `docker compose up ui` on a computer on the rover's network.
+  rover. The hosted page opens on the connect panel:
+  - **Try the demo** runs a pretend rover in the browser (made-up values, nothing moves). A blue *Demo* bar stays on
+    screen while it runs. `?demo` in the address starts it straight away.
+  - **Wi-Fi** with the rover's IP or name: browsers block an https page from opening the rover's plain `ws://` link,
+    so on an https page this button opens the rover's own page (`http://<address>/`, the same interface) instead.
+    Your device has to be on the rover's network.
+  - **USB cable** works from the hosted page too (Chrome or Edge), since https pages may use Web Serial.
 - **build** mounts this directory and keeps the PlatformIO toolchains in the `pio-cache` volume, so only the first
   build downloads them. Flash the result over Wi-Fi from the System section, or with `pio run -t upload` on a
   machine with the cable.

@@ -56,6 +56,11 @@
   <span class="hint">Hold <em>arm</em> to clear it.</span>
 </div>
 
+<div class="demo-banner" id="demoBanner" hidden>
+  <strong>Demo</strong> <span>A pretend rover in your browser: the values are made up and nothing moves.</span>
+  <button type="button" class="ghost small" id="demoReal">Connect to a real rover</button>
+</div>
+
 <nav class="rail" aria-label="Pages">
   <a href="#drive" data-page="drive"><svg><use href="#i-drive"/></svg><span>Drive</span></a>
   <a href="#status" data-page="status"><svg><use href="#i-overview"/></svg><span>Status</span></a>
@@ -657,13 +662,13 @@
   <div class="connect-card">
     <svg class="connect-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="5" width="18" height="22" rx="4"/><rect class="w" x="2" y="6" width="5" height="8" rx="1.5"/><rect class="w" x="25" y="6" width="5" height="8" rx="1.5"/><rect class="w" x="2" y="18" width="5" height="8" rx="1.5"/><rect class="w" x="25" y="18" width="5" height="8" rx="1.5"/></svg>
     <h1 id="connTitle">Connect to your rover</h1>
-    <p class="lede" id="connLede">Over Wi-Fi by its address, or straight over the USB cable.</p>
+    <p class="lede" id="connLede">Over Wi-Fi by its address, straight over the USB cable, or try the demo.</p>
 
     <form class="conn-opt" id="wsForm">
       <h2><svg><use href="#i-network"/></svg>Wi-Fi</h2>
       <label class="field"><span>Address</span><input type="text" id="hostIn" value="tink.local" spellcheck="false" autocomplete="off" inputmode="url"></label>
-      <button type="submit" class="primary">Connect over Wi-Fi</button>
-      <p class="sub">On the rover's own hotspot "Tink" the address is <b class="num">192.168.4.1</b>.</p>
+      <button type="submit" class="primary" id="wsBtn">Connect over Wi-Fi</button>
+      <p class="sub" id="wsNote">Its IP address or name, e.g. <b class="num">192.168.1.42</b> or <b class="num">tink.local</b>. On the rover's own hotspot "Tink" it is <b class="num">192.168.4.1</b>.</p>
     </form>
 
     <div class="conn-opt">
@@ -671,6 +676,13 @@
       <p class="sub">Plug the Glyph's USB-C port into this computer.</p>
       <button type="button" class="primary" id="serialBtn">Choose serial port</button>
       <p class="sub warn" id="serialWhy" hidden></p>
+    </div>
+    <div class="conn-demo">
+      <div>
+        <h2>No rover at hand?</h2>
+        <p class="sub">Try the interface with a pretend rover that runs in this browser. Its values are made up and nothing moves.</p>
+      </div>
+      <button type="button" class="ghost" id="demoBtn">Try the demo</button>
     </div>
     <p class="conn-status" id="connStatus" role="status"></p>
   </div>
