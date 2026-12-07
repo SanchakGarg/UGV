@@ -1,0 +1,23 @@
+# docker compose up mock                       -> http://localhost:8080/?rover=localhost:8080  (pretend rover)
+# docker compose up ui                         -> http://localhost:8081/?rover=tink.local      (real rover)
+# docker compose run --rm build                -> .pio/build/glyph/firmware.bin
+services:
+  mock:
+    build: { context: ., target: mock }
+    ports: ["8080:8080"]
+    restart: unless-stopped
+
+  ui:
+    build: { context: ., target: ui }
+    ports: ["8081:80"]
+    restart: unless-stopped
+
+  build:
+    build: { context: ., target: build }
+    profiles: [build]  # only when asked for: docker compose run --rm build
+    volumes:
+      - .:/fw
+      - pio-cache:/pio
+
+volumes:
+  pio-cache:

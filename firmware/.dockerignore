@@ -1,0 +1,6 @@
+.pio/
+.cache/
+.git
+src/web_assets.h
+compile_commands.json
+**/__pycache__
