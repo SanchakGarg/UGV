@@ -3,6 +3,8 @@
 #include <Preferences.h>
 #include <Wire.h>
 
+#include "script.h"
+
 #include "config.h"
 #include "log.h"
 #include "pins.h"
@@ -341,6 +343,8 @@ static void task(void*) {
       portEXIT_CRITICAL(&mux);
     }
 
+    script::sensorsTick();  // the sensors code block shares this task, and with it the I2C bus
+
     if (cfg.pwrEn) {
       if (!inaAddr && now >= inaNextTry) {
         if (!inaInit()) inaNextTry = now + 2000;
@@ -359,7 +363,7 @@ static void task(void*) {
   }
 }
 
-void begin() { xTaskCreatePinnedToCore(task, "sensors", 4096, nullptr, 2, nullptr, 0); }
+void begin() { xTaskCreatePinnedToCore(task, "sensors", 12288, nullptr, 2, nullptr, 0); }
 
 void applyConfig() { wantReinit = true; }
 

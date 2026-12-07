@@ -13,4 +13,8 @@ void begin();
 void applyConfig();
 void loop(const State& s);
 
+// For the lights script: pixels per strip, and set one pixel (0..1 per channel; brightness and gamma applied).
+int count(int s);
+void scriptPixel(int s, int i, float r, float g, float b);
+
 }  // namespace leds

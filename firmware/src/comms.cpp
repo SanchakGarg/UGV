@@ -11,6 +11,7 @@
 #include "motors.h"
 #include "net.h"
 #include "port.h"
+#include "script.h"
 #include "sensors.h"
 #include "web.h"
 
@@ -231,6 +232,8 @@ static void buildTel(String& s) {
   sy["ct"] = r1(temperatureRead());
   sy["ws"] = web::clientCount();
 
+  script::telemetry(d["scr"].to<JsonObject>());
+
   s = "";
   serializeJson(d, s);
 }
@@ -297,6 +300,9 @@ static void handle(JsonObjectConst c, const Reply& r) {
     JsonDocument d;
     infoDoc(d, r.src);
     sendDoc(r, d);
+    JsonDocument u;
+    script::uiDoc(u);
+    sendDoc(r, u);
   } else if (!strcmp(t, "stream")) {
     if (L) L->hz = constrain((int)(c["hz"] | 20), 0, 50);
     ack(r, t, L != nullptr);
@@ -392,6 +398,45 @@ static void handle(JsonObjectConst c, const Reply& r) {
     sensors::requestCalClear();
     ack(r, t, true, "Settings erased, restarting");
     restartAt = millis() + 600;
+  } else if (!strcmp(t, "script")) {
+    script::Which w;
+    if (!script::which(c["w"] | "", w)) return ack(r, t, false, "w must be \"lights\" or \"sensors\"");
+    const char* op = c["op"] | "";
+    if (!strcmp(op, "put")) {
+      String msg;
+      bool last = c["last"] | false;
+      bool ok = script::put(w, c["part"] | 0, last, c["src"] | "", msg);
+      if (!ok || last) ack(r, t, ok, msg);
+    } else if (!strcmp(op, "get")) {
+      String src;
+      script::load(w, src);
+      // in pieces, so a USB link with a small buffer on the other side keeps up
+      const size_t PIECE = 1024;
+      size_t parts = src.length() ? (src.length() + PIECE - 1) / PIECE : 1;
+      for (size_t i = 0; i < parts; i++) {
+        JsonDocument d;
+        d["t"] = "script_src";
+        d["w"] = script::whichName(w);
+        d["part"] = i;
+        d["last"] = i == parts - 1;
+        d["src"] = src.substring(i * PIECE, (i + 1) * PIECE);
+        sendDoc(r, d);
+      }
+    } else if (!strcmp(op, "run")) {
+      script::run(w);
+      ack(r, t, true, String("Starting the ") + script::whichName(w) + " script");
+    } else if (!strcmp(op, "stop")) {
+      script::stop(w);
+      ack(r, t, true, String("Stopped the ") + script::whichName(w) + " script");
+    } else ack(r, t, false, "op must be put, get, run or stop");
+  } else if (!strcmp(t, "ui")) {
+    String why;
+    bool ok = script::setUi(c["id"] | "", c["v"], why);
+    if (!ok) ack(r, t, false, why);
+  } else if (!strcmp(t, "script_ui")) {
+    JsonDocument d;
+    script::uiDoc(d);
+    sendDoc(r, d);
   } else if (!strcmp(t, "cli")) {
     String out;
     Reply cap{r.src, r.client, &out};
@@ -422,6 +467,7 @@ static const char* HELP =
     "  wifi scan | wifi join <ssid> [password] | wifi forget <ssid> | wifi hotspot\n"
     "  i2c scan | can send <id-hex> <data-hex>\n"
     "  imu save | imu clear | imu reset\n"
+    "  script [lights|sensors] [run|stop]   code blocks (edit them on the web page)\n"
     "  get                        all settings as JSON\n"
     "  set <json>                 e.g. set {\"mot\":{\"freq\":15000}}\n"
     "  stream <hz>                JSON telemetry on this link (0 = off)\n"
@@ -481,6 +527,8 @@ static void textStatus(const Reply& r) {
            (unsigned long)port::rxCount(), (unsigned long)port::txCount(), (unsigned long)port::errCount(),
            cfg.ctrlSrc.c_str());
   o += b;
+  o += "\n" + script::statusText();
+  o.trim();
   send(r, o);
 }
 
@@ -602,6 +650,14 @@ static void runCli(const char* lineIn, const Reply& r) {
     d["data"] = tok[3];
     d["ext"] = strtoul(tok[2], nullptr, 16) > 0x7FF;
     cmd(r, d);
+  } else if (c0 == "script") {
+    script::Which w;
+    if (n >= 3 && script::which(tok[1], w) && (!strcmp(tok[2], "run") || !strcmp(tok[2], "stop"))) {
+      d["t"] = "script";
+      d["w"] = tok[1];
+      d["op"] = tok[2];
+      cmd(r, d);
+    } else send(r, script::statusText());
   } else if (c0 == "imu" && n >= 2) {
     d["t"] = "imu";
     d["op"] = tok[1];
@@ -797,6 +853,16 @@ void loop() {
       d["amps"] = r2(amps);
       broadcastDoc(d);
     }
+  }
+
+  // the scripts declared other controls or sensors: tell every page
+  static uint32_t uiVer = 0;
+  uint32_t v = script::uiVersion();
+  if (v != uiVer) {
+    uiVer = v;
+    JsonDocument d;
+    script::uiDoc(d);
+    broadcastDoc(d);
   }
 
   // telemetry: build once if any link is due

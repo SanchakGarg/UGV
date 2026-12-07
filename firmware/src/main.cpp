@@ -16,8 +16,11 @@
 #include "ota.h"
 #include "pins.h"
 #include "port.h"
+#include "script.h"
 #include "sensors.h"
 #include "web.h"
+
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // the lights script runs on this task
 
 static constexpr uint32_t BOOT_WINDOW_MS = 2000;  // press BOOT this soon after reset = host the setup network
 static constexpr uint32_t LONG_PRESS_MS = 3000;   // hold BOOT this long any time = host the setup network
@@ -67,6 +70,7 @@ void setup() {
   sensors::begin();
   port::begin();
   leds::begin();
+  script::begin();
   net::begin();
   web::begin();
   motors::start();
@@ -99,6 +103,8 @@ void loop() {
   }
   ls.left = nl ? l / nl : 0;
   ls.right = nr ? r / nr : 0;
+  script::noteState(ls);
+  script::lightsService();
   leds::loop(ls);
 
   delay(1);  // lets the idle task run; motor control does not depend on this loop

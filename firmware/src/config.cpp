@@ -9,7 +9,7 @@ static const char* KEY = "cfg";
 
 static const char* PORT_NAMES[] = {"off", "uart", "can", "i2c"};
 static const char* IO_NAMES[] = {"off", "in", "out"};
-static const char* FX_NAMES[] = {"off", "status", "solid", "rainbow", "scanner", "drive", "eyes"};
+static const char* FX_NAMES[] = {"off", "status", "solid", "rainbow", "scanner", "drive", "eyes", "custom"};
 static const char* SRC_NAMES[] = {"any", "web", "usb", "uart", "can", "i2c"};
 
 const char* portModeName(PortMode m) { return PORT_NAMES[(int)m]; }

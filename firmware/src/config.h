@@ -6,7 +6,7 @@
 
 enum class PortMode : uint8_t { Off, Uart, Can, I2c };
 enum class IoMode : uint8_t { Off, In, Out };
-enum class LedFx : uint8_t { Off, Status, Solid, Rainbow, Scanner, Drive, Eyes };
+enum class LedFx : uint8_t { Off, Status, Solid, Rainbow, Scanner, Drive, Eyes, Custom };  // Custom = lights script
 
 struct WifiNet {
   String ssid;

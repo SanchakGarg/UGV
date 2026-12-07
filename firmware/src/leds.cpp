@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "pins.h"
+#include "script.h"
 
 namespace leds {
 
@@ -385,12 +386,27 @@ static void frame(float t, const State& st) {
 
 }  // namespace eyes
 
+int count(int s) { return s == 0 || s == 1 ? strip[s].numPixels() : 0; }
+
+void scriptPixel(int s, int i, float r, float g, float b) { px(s, i, {r, g, b}); }
+
 void loop(const State& st) {
   uint32_t now = millis();
   if ((int32_t)(now - nextFrame) < 0) return;
   nextFrame = now + 25;  // 40 fps
   float t = now / 1000.0f;
   RGB col = hex(cfg.ledColor);
+
+  if (cfg.ledFx == LedFx::Custom) {
+    // The lights script draws on a cleared frame. Without a running script, show the status colours instead.
+    for (int s = 0; s < 2; s++) strip[s].clear();
+    if (!script::lightsFrame(t))
+      for (int s = 0; s < 2; s++) statusFx(s, strip[s].numPixels(), t, st);
+    for (int s = 0; s < 2; s++) strip[s].show();
+    lastL = st.left;
+    lastR = st.right;
+    return;
+  }
 
   if (cfg.ledFx == LedFx::Eyes) {
     eyes::frame(t, st);

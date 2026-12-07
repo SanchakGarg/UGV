@@ -1,0 +1,13 @@
+{
+  "name": "lua",
+  "version": "5.4.7",
+  "description": "Lua 5.4.7 core (no io/os/package/debug libraries), for the Tink script blocks. One change: luaconf.h lets LUA_32BITS be set from the build flags.",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src",
+    "flags": ["-O2"]
+  }
+}
