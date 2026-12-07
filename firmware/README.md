@@ -29,7 +29,9 @@ driving and setting up the rover.
 - [Settings](#settings)
 - [Calibration](#calibration)
 - [LEDs](#leds)
+- [Code blocks (Lua)](#code-blocks-lua)
 - [Working on the interface without hardware](#working-on-the-interface-without-hardware)
+- [Docker](#docker)
 - [How it runs: tasks and timing](#how-it-runs-tasks-and-timing)
 - [Code layout](#code-layout)
 - [Not yet tested on hardware](#not-yet-tested-on-hardware)
@@ -162,27 +164,34 @@ why the setup gesture is "reset first, then press". You can also start the hotsp
 
 ## The web interface
 
+Five pages. Settings that are rarely touched stay hidden until you switch on **Show advanced settings** on the Setup
+page.
+
 | Page | What's on it |
 |---|---|
-| **Overview** | Arm state, battery, total current, each motor's duty and current, the rover in 3D (live IMU), Wi-Fi and links |
-| **Drive** | Teleoperation: touch pad, keyboard, gamepad; arcade or tank mixing; speed limit; live 3D attitude |
-| **Motors** | One card per motor: current and duty charts, H-bridge status, invert, wheel position (front/rear, left/right), enable, test slider, probe. Driving and driver settings: speed cap, ramp, turn gain, failsafe timeout, PWM frequency, trip current, current scale |
-| **Sensors** | 3D orientation, Euler angles, BNO055 calibration rings, gyro / linear acceleration / magnetometer charts, battery and power, sensor settings |
-| **Ports** | Who may drive, expansion port mode (off / UART / CAN / I2C) and its settings, GPIO35, CAN monitor and sender, I2C bus scan |
-| **Lights** | NeoPixel effect, colour, brightness and pixel counts for both strips |
-| **Network** | Connection, saved networks, scan and join, hotspot name and password, device name |
-| **System** | Firmware and chip details, console with the board's log and the text CLI, reboot, factory reset, firmware update over Wi-Fi |
+| **Drive** (start page) | Teleoperation. Four control styles: **Arrows** (the default), **Joystick**, **Two sticks** and **Tank**. Speed presets (Slow / Normal / Fast) and a fine slider; the wheel outputs live |
+| **Status** | The rover at a glance: each motor's duty, current and H-bridge state at its wheel, the rover in 3D (live IMU), battery, who is driving, links, tiles for the [sensors code block](#code-blocks-lua). IMU and power graphs fold out |
+| **Lights** | NeoPixel effect (including **Custom**, drawn by the [lights code block](#code-blocks-lua)), colour, brightness, the controls your lights script declares; strip lengths and eye wiring under *Strip setup* |
+| **Code** | The two code blocks: an editor for the lights script and the sensors script, examples, Save and run / Stop, errors with their line |
+| **Setup** | Folding sections. *Motors and wheels*: one card per motor with the wheel picker, test slider, wiring check, enable, reverse; driving limits. *Sensors*: BNO055 calibration and mounting, INA226, I2C scan. *Ports and control*: who may drive, J6 mode, GPIO35, CAN monitor. *Wi-Fi*. *System*: board details, console and CLI, restart, erase, firmware update |
+
+Old links (`#overview`, `#motors`, `#sensors`, ...) still work and open the matching page or Setup section.
 
 **Driving**
 
 - **Arm:** press and hold the arm button in the header for 0.7 s. Tap it again to disarm.
 - **Stop:** the red **STOP** button, **Space**, or the gamepad's **B** / circle. All of them latch an emergency stop that
   stays until you arm again.
+- **Arrows:** hold the on-screen arrows. Up/down (left hand) drive forward and back, left/right (right hand) turn; press
+  one of each together to drive in an arc. Keys light up the matching arrow.
+- **Joystick:** one stick, drag it in any direction.
+- **Two sticks:** the left stick only moves up/down (forward and back), the right one only left/right (turn).
+- **Tank:** two up/down sticks, one per side.
 - **Keys:** W A S D or the arrow keys. Hold **Shift** for half speed. In tank mode, W/S drive the left side and the
   up/down arrows the right side.
 - **Gamepad:** left stick throttle, right stick turn (or the left stick alone). In tank mode, one stick per side.
 - **Speed limit:** the slider on the Drive page scales everything you send. It's kept in the browser. The board's own
-  cap is `ctrl.max` on the Motors page.
+  cap is `ctrl.max` (Setup › Motors and wheels).
 - The page sends commands at 20 Hz while you drive and stops sending when you let go. The board stops the motors on
   its own if commands stop arriving (see [Safety](#safety)).
 
@@ -587,6 +596,78 @@ setting is the eyes' peak brightness.
 | Armed, commands lost (failsafe) | Amber, darting eyes, one squinted |
 | Emergency stop | Red, narrowed and frowning, pulsing |
 
+## Code blocks (Lua)
+
+Two small [Lua 5.4](https://www.lua.org/manual/5.4/) scripts add features without rebuilding the firmware. Write them
+on the **Code** page; **Save and run** sends the script to the rover, which checks it, stores it in flash (LittleFS)
+and starts it at once. A script that was running starts again after a restart.
+
+| Script | Runs | For |
+|---|---|---|
+| **lights** | in the main loop, ~40 times a second while the light effect is **Custom** | your own light effects, and controls for them on the Lights page |
+| **sensors** | in the sensors task (core 0), every `interval` ms | extra sensors on the I2C bus or a free pin: values appear on the Status page, in telemetry and in the lights script, and can stop the rover |
+
+```lua
+-- lights: a colour and a speed you set on the Lights page
+ui.color("col", "Colour", "#00a0ff")
+ui.slider("speed", "Wave speed", 0, 10, 3)
+function frame(t, rover)
+  local r, g, b = ui.get("col")
+  for i = 1, led.count(1) do
+    local k = 0.5 + 0.5 * math.sin(t * ui.get("speed") + i * 0.6)
+    led.set(1, i, r * k, g * k, b * k)
+  end
+end
+```
+
+```lua
+-- sensors: temperature and humidity from an SHT31, shown on the Status page
+interval = 500
+sensor.add("temp", "Temperature", "°C", {decimals = 1, warn_above = 45})
+function setup() i2c.write(0x44, 0x24, 0x00) end
+function read()
+  local d = {i2c.read(0x44, nil, 6)}
+  if #d == 6 then sensor.set("temp", -45 + 175 * ((d[1] << 8) | d[2]) / 65535) end
+  i2c.write(0x44, 0x24, 0x00)
+end
+```
+
+**What scripts can use**
+
+| | |
+|---|---|
+| Lights only | `frame(t, rover)` · `led.count(strip)` · `led.set(strip, i, r, g, b)` (i from 1, colours 0–255) · `led.fill` · `led.clear` · `led.hsv(h, s, v)` · `led.hex("#rrggbb")` · `ui.slider/color/toggle/button(id, label, ...)` · `ui.get(id)` · `ui.pressed(id)` |
+| Sensors only | `setup()` · `read()` · `interval` · `sensor.add(id, label, unit, {min, max, warn_below, warn_above, decimals})` · `sensor.set/get` · `i2c.read(addr, reg, n)` · `i2c.write(addr, bytes...)` · `i2c.probe(addr)` · `gpio.mode/read/write` on GPIO35 (when the GPIO35 setting is off) and GPIO17/18 (when J6 is off) |
+| Both | `rover.armed estop failsafe online hotspot left right throttle turn battery volts amps heading roll pitch` · `rover.s.<sensor id>` · `rover.stop()` · `rover.estop(why)` · `millis()` · `print(...)` (to the console, 5 lines/s) |
+
+The Code page has the full reference and examples (scanner, battery gauge, police lights, indicators, obstacle
+warning; SHT3x, VL53L0X distance with an obstacle stop, bumper switch, I2C scan).
+
+**Limits and safety**
+
+- Scripts can **stop** the rover (`rover.stop()`, `rover.estop()`), never drive it.
+- Each script gets its own Lua state, 48 kB of memory and a time budget: 4 ms per lights frame, 20 ms per sensor read
+  (200 ms to load, 500 ms for `setup`). Going over, or any error, stops that script only and shows the message with
+  its line on the Code page. The lights fall back to the status colours. Motor control runs on its own task and is
+  never affected.
+- Only the base, string, table, math, utf8 and coroutine libraries are there: no files, no `require`, no `os`.
+- Scripts are at most 16 kB. After a crash restart they are not started on their own (press **Run**), so a script
+  can't lock the board in a reboot loop.
+
+**Protocol.** The page uses these JSON commands, which work on every link:
+
+| Command | |
+|---|---|
+| `{"t":"script","w":"lights"\|"sensors","op":"put","part":0,"last":false,"src":"..."}` | upload in pieces (≤ ~380 JSON characters each, for the 512-byte USB line buffer). `last:true` checks, saves and starts it; the `ack` carries the syntax error if there is one |
+| `{"t":"script","w":"...","op":"get"}` | the saved source, as `{"t":"script_src","w","part","last","src"}` pieces |
+| `{"t":"script","w":"...","op":"run"\|"stop"}` | start / stop (and whether it starts at boot) |
+| `{"t":"ui","id":"speed","v":4}` | set a control declared by the lights script (`v` true presses a button) |
+| `{"t":"script_ui"}` | the declared controls and sensors. The board also sends this on `hello` and whenever they change |
+
+Telemetry gains `"scr": {"l": {"st":"run"|"stop"|"err", "err":"...", "us":..., "mem":...}, "s": {...}, "ver":n,
+"v":[sensor values in sensor.add order]}`. The CLI has `script [lights|sensors] [run|stop]`, and `status` lists the
+script states and sensor values.
+
 ## Working on the interface without hardware
 
 `tools/mock_rover.py` serves `web/` and answers the protocol with made-up telemetry (M4 pretends to be unplugged, so
@@ -594,11 +675,36 @@ you can see the *no load* state):
 
 ```sh
 pip install aiohttp
-python3 tools/mock_rover.py          # http://localhost:8080, then connect to localhost:8080
+python3 tools/mock_rover.py          # open http://localhost:8080/?rover=localhost:8080
+python3 tools/mock_rover.py -v       # also print every drive command it receives
 ```
+
+It also takes the code block commands: it doesn't run Lua, but reads the `ui.*` and `sensor.add` declarations out of
+the saved source and makes up sensor values, so the Code, Lights and Status pages can be tried. A script containing
+the words `syntax error` is refused, to show the error display.
+
+Any page of the interface can be opened with `?rover=<address>` to connect there straight away.
 
 The interface is plain HTML, CSS and JavaScript with no build step: edit `web/`, reload the page. Rebuild the firmware
 to put the changes on the board.
+
+## Docker
+
+`Dockerfile` and `docker-compose.yml` package the interface and the tools. The firmware itself runs on the ESP32-S3,
+so it isn't a container; these only serve, mock or build it.
+
+```sh
+docker compose up mock            # pretend rover + interface: http://localhost:8080/?rover=localhost:8080
+docker compose up ui              # the interface alone (nginx): http://localhost:8081/?rover=tink.local
+docker compose run --rm build     # build the firmware with PlatformIO: .pio/build/glyph/firmware.bin
+```
+
+- **ui** drives a real rover from any computer. The page talks to the rover directly (`ws://<rover>/ws`); nothing
+  goes through the container. Opened on `localhost`, the browser also allows the **USB cable** link (Web Serial
+  only works on secure pages, and localhost counts as one), which the rover's own page can't offer.
+- **build** mounts this directory and keeps the PlatformIO toolchains in the `pio-cache` volume, so only the first
+  build downloads them. Flash the result over Wi-Fi from the System section, or with `pio run -t upload` on a
+  machine with the cable.
 
 ## How it runs: tasks and timing
 
@@ -614,8 +720,8 @@ The ESP32-S3 has two cores. The work is split so that nothing slow can hold up t
 | `arduino_events` (system) | 1 | 19 | on demand | Wi-Fi event callbacks (connected, got IP...) |
 | `tiT` (system) | 0 | 18 | on demand | TCP/IP stack (lwIP) |
 | `async_tcp` | 0 | 10 | on demand | Web server and WebSocket (pinned to core 0 in `platformio.ini`) |
-| `sensors` | 0 | 2 | IMU 50 Hz, INA226 20 Hz | All I2C traffic, so a slow or missing sensor never blocks anything else |
-| `loopTask` (Arduino `loop()`) | 1 | 1 | about 1 kHz | Commands from every link, telemetry, expansion port (UART / CAN / I2C), Wi-Fi state machine, LEDs, BOOT button |
+| `sensors` | 0 | 2 | IMU 50 Hz, INA226 20 Hz | All I2C traffic, so a slow or missing sensor never blocks anything else; also runs the sensors code block (≤ 20 ms per read) |
+| `loopTask` (Arduino `loop()`) | 1 | 1 | about 1 kHz | Commands from every link, telemetry, expansion port (UART / CAN / I2C), Wi-Fi state machine, LEDs and the lights code block (≤ 4 ms per frame), BOOT button |
 | `mdns`, `Tmr Svc` (system) | 0 / either | 1 | on demand | mDNS responder, FreeRTOS software timers |
 | `IDLE0` / `IDLE1` | 0 / 1 | 0 | when nothing else runs | |
 
@@ -654,11 +760,14 @@ talks to the network runs on core 0. Interrupts (PWM, ADC, USB, UART, CAN, I2C) 
 | `src/web.*` | HTTP server, WebSocket, the REST endpoints |
 | `src/ota.*` | Firmware updates over Wi-Fi: `POST /api/ota` and espota (UDP 3232) |
 | `src/leds.*` | NeoPixel effects |
+| `src/script.*` | Code blocks: the two Lua states, their API, sandbox (memory cap, time budget), storage in LittleFS |
+| `lib/lua/` | Lua 5.4.7 core, unmodified except that `luaconf.h` lets the build set `LUA_32BITS` (MIT, `LICENSE`) |
 | `src/log.*` | Log ring buffer shared with every link |
 | `web/` | The interface: `index.html`, `style.css`, `app.js` |
 | `web/fonts/` | Barlow and Barlow Condensed (SIL Open Font License, `OFL.txt`) |
 | `tools/embed_web.py` | Build step: gzips `web/` into `src/web_assets.h` (generated, not committed) |
 | `tools/mock_rover.py` | Pretend rover for interface work |
+| `Dockerfile`, `docker-compose.yml`, `docker/` | Containers for the mock rover, the interface alone and the firmware build |
 
 ## Not yet tested on hardware
 
@@ -670,5 +779,8 @@ haven't run on a real board yet:
 - **Web Serial over the Glyph's USB.** If the board resets when the page opens the port, that's the USB-Serial/JTAG
   reacting to the DTR/RTS lines.
 - **OTA updates** (web upload and espota) have been built but not yet flashed on a real board.
+- **Code blocks** (Lua). The engine is built in and the examples run against stubbed APIs on a computer, but the
+  time budget, memory cap, LittleFS storage, the I2C/GPIO calls and the custom light effect haven't run on the
+  board. Watch *Motor control* in Setup › System (advanced) stay near 1000 Hz with scripts running.
 - **I2C slave timing** with a real master. The status block is prepared in advance, so reads don't wait on the main
   loop, but long master clock stretching hasn't been tried.
