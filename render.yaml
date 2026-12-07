@@ -1,0 +1,11 @@
+# Render blueprint: the Tink web interface with the pretend rover, as an online demo.
+# A page served over https can't reach a real rover (browsers block plain ws:// from https pages, and the rover is
+# on your local network), so to drive the real rover open http://tink.local or run `docker compose up ui` locally.
+services:
+  - type: web
+    name: tink-ui-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./firmware/Dockerfile
+    dockerContext: ./firmware
+    healthCheckPath: /

@@ -281,4 +281,5 @@ async def main(port):
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if a != "-v"]
-    asyncio.run(main(int(args[0]) if args else 8080))
+    # port: argument, else $PORT (set by hosts such as Render), else 8080
+    asyncio.run(main(int(args[0]) if args else int(os.environ.get("PORT", 8080))))

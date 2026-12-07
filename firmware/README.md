@@ -702,6 +702,12 @@ docker compose run --rm build     # build the firmware with PlatformIO: .pio/bui
 - **ui** drives a real rover from any computer. The page talks to the rover directly (`ws://<rover>/ws`); nothing
   goes through the container. Opened on `localhost`, the browser also allows the **USB cable** link (Web Serial
   only works on secure pages, and localhost counts as one), which the rover's own page can't offer.
+- **Hosting online** (Render, Railway, Fly...): these build the *last* stage when no target is given, which is
+  `mock`, and it listens on `$PORT`. On Render, the `render.yaml` blueprint at the repository root sets it up (or
+  create a Docker web service with root directory `firmware`). That gives an online **demo** with the pretend
+  rover. It can't drive the real rover: the page is https, and browsers block an https page from opening the
+  rover's plain `ws://` link (the rover is on your local network anyway). For the real rover, open `http://tink.local`
+  or run `docker compose up ui` on a computer on the rover's network.
 - **build** mounts this directory and keeps the PlatformIO toolchains in the `pio-cache` volume, so only the first
   build downloads them. Flash the result over Wi-Fi from the System section, or with `pio run -t upload` on a
   machine with the cable.

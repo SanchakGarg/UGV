@@ -33,7 +33,9 @@ class WsLink {
   open() {
     clearTimeout(this.retry);
     let ws;
-    try { ws = new WebSocket(`ws://${this.host}/ws`); } catch (e) { this.h.state('fail', e.message); return; }
+    // wss when this page came over https from the same server (the mock rover hosted online); the rover itself is plain ws
+    const secure = location.protocol === 'https:' && this.host === location.host;
+    try { ws = new WebSocket(`${secure ? 'wss' : 'ws'}://${this.host}/ws`); } catch (e) { this.h.state('fail', e.message); return; }
     this.ws = ws;
     const t = setTimeout(() => { if (ws.readyState !== 1) ws.close(); }, 6000);
     ws.onopen = () => { clearTimeout(t); this.h.state('open'); };
@@ -121,6 +123,10 @@ async function connectWs(host) {
   host = host.trim().replace(/^wss?:\/\//, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   if (!host) return;
   localStorage.setItem('tink.host', host);
+  if (location.protocol === 'https:' && host !== location.host) {
+    connStatus(`This page was opened over https, and browsers don't let such a page talk to the rover (plain ws://). Open http://${host} directly, or run the interface on your own computer (docker compose up ui).`, true);
+    return;
+  }
   if (S.link) S.link.close();
   S.kind = 'ws'; S.everConnected = false;
   S.link = new WsLink(host, handlers);
