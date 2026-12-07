@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "leds.h"
 #include "log.h"
+#include "mesh.h"
 #include "motors.h"
 #include "net.h"
 #include "ota.h"
@@ -72,6 +73,9 @@ void setup() {
   leds::begin();
   script::begin();
   net::begin();
+#ifdef TINK_PROXIMESH_MESH
+  mesh::begin();
+#endif
   web::begin();
   motors::start();
   bootMs = millis();
@@ -83,6 +87,9 @@ void loop() {
   net::loop();
   web::loop();
   ota::loop();
+#ifdef TINK_PROXIMESH_MESH
+  mesh::loop();
+#endif
   buttonLoop();
 
   motors::Tel t;
