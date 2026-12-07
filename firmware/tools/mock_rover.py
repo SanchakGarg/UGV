@@ -3,7 +3,8 @@
 Serves web/ and speaks the same WebSocket protocol as the firmware, with made-up telemetry.
 
     pip install aiohttp
-    python tools/mock_rover.py            # then open http://localhost:8080
+    python tools/mock_rover.py            # then open http://localhost:8080/?rover=localhost:8080
+    python tools/mock_rover.py -v         # also print every drive command it receives
 """
 
 import asyncio
@@ -11,6 +12,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 
@@ -33,6 +35,41 @@ cfg = {
 }
 state = {"arm": False, "es": False, "why": "", "target": [0.0] * 4, "duty": [0.0] * 4, "last": 0.0, "src": "", "io": 0}
 clients = set()
+VERBOSE = "-v" in sys.argv  # print every drive command
+
+# Code blocks. The mock does not run Lua: it reads the declarations out of the source with a regex and makes up
+# values, which is enough to work on the Code, Lights and Status pages.
+scripts = {"lights": "", "sensors": ""}
+uploads = {"lights": "", "sensors": ""}
+scr = {"lights": "stop", "sensors": "stop"}
+decl = {"ver": 1, "ui": [], "sensors": []}
+
+
+def parse_decl():
+    ui, sens = [], []
+    if scr["lights"] == "run":
+        for kind, args in re.findall(r'ui\.(slider|color|toggle|button)\(([^)]*)\)', scripts["lights"]):
+            a = [x.strip().strip('"') for x in args.split(",")]
+            u = {"id": a[0], "label": a[1] if len(a) > 1 else a[0], "type": kind}
+            if kind == "slider":
+                lo, hi = float(a[2]), float(a[3])
+                u.update(min=lo, max=hi, v=float(a[4]) if len(a) > 4 else lo, step=float(a[5]) if len(a) > 5 else (hi - lo) / 100)
+            elif kind == "color":
+                u["v"] = a[2] if len(a) > 2 else "#ffffff"
+            elif kind == "toggle":
+                u["v"] = len(a) > 2 and a[2] == "true"
+            ui.append(u)
+    if scr["sensors"] == "run":
+        for args in re.findall(r'sensor\.add\(([^\n]*)\)', scripts["sensors"]):
+            a = [x.strip().strip('"') for x in re.split(r",(?![^{]*})", args)]
+            o = {"id": a[0], "label": a[1] if len(a) > 1 else a[0], "unit": a[2] if len(a) > 2 else "", "dp": 1}
+            opts = a[3] if len(a) > 3 else ""
+            for k, key in (("min", "min"), ("max", "max"), ("warn_below", "lo"), ("warn_above", "hi"), ("decimals", "dp")):
+                mm = re.search(k + r"\s*=\s*(-?[\d.]+)", opts)
+                if mm:
+                    o[key] = float(mm.group(1)) if key != "dp" else int(float(mm.group(1)))
+            sens.append(o)
+    decl.update(ver=decl["ver"] + 1, ui=ui, sensors=sens)
 
 
 def merge(dst, src):
@@ -74,6 +111,9 @@ def telemetry():
         "net": {"state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local"},
         "port": {"mode": cfg["port"]["mode"], "st": "UART 115200 baud", "rx": 0, "tx": 0, "err": 0},
         "io": -1 if cfg["io35"] == "off" else state["io"],
+        "scr": {"l": {"st": scr["lights"], "us": 310, "mem": 9000}, "s": {"st": scr["sensors"], "us": 900, "mem": 7000},
+                "ver": decl["ver"],
+                "v": [round(50 + 40 * math.sin(t / 3 + i), 2) for i in range(len(decl["sensors"]))]},
         "sys": {"heap": 201344, "hz": 998, "gap": 3, "ct": 41.5, "ws": len(clients),
                 "ctl": {"hz": 1000, "max": 140, "gap": 1060}},
     }
@@ -115,6 +155,7 @@ async def handle(ws, m):
         await reply(ws, {"t": "info", "fw": "1.0.0-mock", "board": "UGV Controller (Glyph ESP32-S3)", "chip": "ESP32-S3",
                          "rev": 0, "mac": "34:85:18:00:00:01", "flash": 4194304, "built": "mock", "link": "web", "cfg": cfg})
         await reply(ws, {"t": "log", "l": "i", "ms": 1200, "msg": "Joined \"HomeHub\": http://192.168.1.42 or http://tink.local"})
+        await reply(ws, {"t": "script_ui", **decl})
     elif t == "ping":
         await reply(ws, {"t": "pong", "id": m.get("id")})
     elif t == "arm":
@@ -125,6 +166,8 @@ async def handle(ws, m):
         state.update(arm=False, es=True, why="Stop pressed (web)", target=[0.0] * 4)
     elif t in ("drive", "tank", "motors"):
         state["last"], state["src"] = time.time(), "web"
+        if VERBOSE:
+            print(json.dumps(m))
         if t == "drive":
             y, x = m.get("y", 0), m.get("x", 0) * cfg["ctrl"]["turn"]
             l, r = y + x, y - x
@@ -158,6 +201,34 @@ async def handle(ws, m):
         await reply(ws, {"t": "ack", "of": t, "ok": False, "msg": "The expansion port is not in CAN mode"})
     elif t == "io":
         state["io"] = int(m.get("v", 0))
+    elif t == "script":
+        w, op = m.get("w"), m.get("op")
+        if w not in scripts:
+            return await reply(ws, {"t": "ack", "of": t, "ok": False, "msg": "w must be lights or sensors"})
+        if op == "put":
+            if m.get("part", 0) == 0:
+                uploads[w] = ""
+            uploads[w] += m.get("src", "")
+            if m.get("last"):
+                if "syntax error" in uploads[w]:  # lets the error display be tried out
+                    return await reply(ws, {"t": "ack", "of": t, "ok": False, "msg": f"{w}:1: syntax error near 'error'"})
+                scripts[w], scr[w] = uploads[w], "run"
+                parse_decl()
+                await broadcast({"t": "script_ui", **decl})
+                await reply(ws, {"t": "ack", "of": t, "ok": True, "msg": f"{w} script saved and started"})
+        elif op == "get":
+            await reply(ws, {"t": "script_src", "w": w, "part": 0, "last": True, "src": scripts[w]})
+        elif op in ("run", "stop"):
+            scr[w] = "run" if op == "run" and scripts[w] else ("err" if op == "run" else "stop")
+            parse_decl()
+            await broadcast({"t": "script_ui", **decl})
+            await reply(ws, {"t": "ack", "of": t, "ok": True, "msg": f"{op} {w}"})
+    elif t == "ui":
+        for u in decl["ui"]:
+            if u["id"] == m.get("id") and u["type"] != "button":
+                u["v"] = m.get("v")
+    elif t == "script_ui":
+        await reply(ws, {"t": "script_ui", **decl})
 
 
 async def ws_handler(request):
@@ -204,9 +275,10 @@ async def main(port):
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
-    print(f"Mock rover on http://localhost:{port}")
+    print(f"Mock rover on http://localhost:{port}/?rover=localhost:{port}", flush=True)
     await ticker()
 
 
 if __name__ == "__main__":
-    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 8080))
+    args = [a for a in sys.argv[1:] if a != "-v"]
+    asyncio.run(main(int(args[0]) if args else 8080))

@@ -12,10 +12,10 @@ const S = {
   link: null, kind: '', connected: false, everConnected: false,
   info: null, cfg: null, tel: null, lastTel: 0,
   rtt: null, pingId: 0, pingAt: 0,
-  page: 'overview', tareYaw: Number(localStorage.getItem('tink.tare') || 0),
+  page: 'drive', tareYaw: Number(localStorage.getItem('tink.tare') || 0),
 };
 
-const MOTOR_WHERE = ['J1, top left', 'J2, top right', 'J3, bottom left', 'J4, bottom right'];
+const MOTOR_WHERE = ['connector J1', 'connector J2', 'connector J3', 'connector J4'];
 const POS_NAME = ['Front left', 'Front right', 'Rear left', 'Rear right'];
 const POS_SHORT = ['FL', 'FR', 'RL', 'RR'];
 // Which motor sits at each wheel (index = position). Falls back to M1..M4 in order while two motors share a wheel.
@@ -150,12 +150,14 @@ function onMessage(m) {
       S.everConnected = true;
       hideConnect();
       applyInfo(); applyCfg();
+      code.onConnect();
       toast(`Connected over ${S.kind === 'ws' ? 'Wi-Fi' : 'USB'}`);
       break;
     case 'cfg': S.cfg = m.cfg; applyCfg(); break;
     case 'tel': S.tel = m; S.lastTel = performance.now(); onTelemetry(m); break;
     case 'log': logLine(m.l, m.msg, m.ms); if (m.l === 'w' || m.l === 'e') toast(m.msg, m.l); break;
     case 'ack':
+      if (m.of === 'script') { code.onAck(m); break; }
       if (!m.ok) toast(m.msg || `${m.of} failed`, 'e');
       else if (m.msg && ['wifi_connect', 'ap', 'reboot', 'factory', 'imu', 'can_send'].includes(m.of)) toast(m.msg);
       break;
@@ -167,6 +169,8 @@ function onMessage(m) {
       break;
     case 'can': (m.f || []).forEach(canFrame); break;
     case 'cli': (m.out || '').split('\n').forEach((l) => logLine('i', l)); break;
+    case 'script_ui': code.onDecl(m); break;
+    case 'script_src': code.onSrc(m); break;
   }
 }
 
@@ -216,6 +220,14 @@ function initConnect() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.everConnected) hideConnect(); });
 
+  // ?rover=<address> connects there straight away (used by the mock rover and the Docker setup).
+  const want = new URLSearchParams(location.search).get('rover');
+  if (want) {
+    $('#hostIn').value = want;
+    $('#connLede').textContent = `Connecting to ${want}...`;
+    connectWs(want);
+    return;
+  }
   // Served by the rover itself: connect straight back to it.
   const h = location.host;
   if (location.protocol.startsWith('http') && h && !/^(localhost|127\.|\[::1\])/.test(h)) {
@@ -254,13 +266,21 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' || el.tagName === '
 /* ================================================================ pages */
 function initNav() {
   const go = () => {
-    const p = (location.hash || '#overview').slice(1);
-    const page = $(`#page-${p}`) ? p : 'overview';
+    let p = (location.hash || '#drive').slice(1);
+    // old page names open the matching part of Setup
+    const OLD = { overview: 'status', sensors: 'sensors', motors: 'motors', ports: 'ports', network: 'network', system: 'system' };
+    if (OLD[p] && !$(`#page-${p}`)) {
+      const sect = $(`#sect-${p}`);
+      if (sect) { sect.open = true; history.replaceState(null, '', '#setup'); p = 'setup'; setTimeout(() => sect.scrollIntoView({ block: 'start' }), 0); }
+      else { history.replaceState(null, '', `#${OLD[p]}`); p = OLD[p]; }
+    }
+    const page = $(`#page-${p}`) ? p : 'drive';
     S.page = page;
     $$('.page').forEach((s) => s.classList.toggle('on', s.id === `page-${page}`));
     $$('.rail a').forEach((a) => a.classList.toggle('on', a.dataset.page === page));
     document.title = `${$(`#page-${page}`).dataset.title} | Tink`;
     if (page !== 'drive') drive.release();
+    if (page === 'code') code.state();
     requestAnimationFrame(() => views.forEach((v) => v.resize()));
     if (S.tel) onTelemetry(S.tel);
   };
@@ -305,7 +325,7 @@ function fmtVal(el, v) {
 function initBindings() {
   $$('[data-cfg]').forEach((el) => {
     const path = el.dataset.cfg;
-    if (el.classList.contains('seg')) {
+    if (el.classList.contains('seg') || el.classList.contains('fx-grid')) {
       el.addEventListener('click', (e) => {
         const b = e.target.closest('button[data-v]');
         if (!b) return;
@@ -331,7 +351,7 @@ function applyCfg() {
   if (!c) return;
   $$('[data-cfg]').forEach((el) => {
     const v = getPath(c, el.dataset.cfg);
-    if (el.classList.contains('seg')) {
+    if (el.classList.contains('seg') || el.classList.contains('fx-grid')) {
       $$('button', el).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(v))));
       return;
     }
@@ -353,6 +373,8 @@ function applyCfg() {
   $('#ioToggle').disabled = c.io35 !== 'out';
   $('#fxHint').textContent = FX_HINT[c.led.fx] || '';
   $('#eyeOpts').hidden = c.led.fx !== 'eyes';
+  $('#colorField').hidden = !['solid', 'scanner', 'eyes'].includes(c.led.fx);
+  $('#customLights').hidden = c.led.fx !== 'custom';
 
   // motor cards
   motorCards.forEach((card, i) => {
@@ -366,6 +388,7 @@ function applyCfg() {
       : `Drives with the ${p & 1 ? 'right' : 'left'} side.`;
     note.classList.toggle('warn', twin >= 0);
     $('.mc-name', card).textContent = `M${i + 1} · ${POS_NAME[p]}`;
+    card.classList.toggle('st-off', !c.mot.en[i]);
   });
   const pos = c.mot.pos;
   const isPerm = [0, 1, 2, 3].every((w) => pos.includes(w));
@@ -377,6 +400,7 @@ function applyCfg() {
 
   renderSaved();
   lights.layout();
+  drive.hint();
 }
 
 function applyInfo() {
@@ -421,8 +445,8 @@ function renderTelemetry() {
   if (imu.ok) attitude.set(imu.q);
   const motorA = t.m.a.reduce((a, b) => a + b, 0);
 
-  // overview
-  if (S.page === 'overview') {
+  // status
+  if (S.page === 'status') {
     corners.forEach((el, w) => renderMotor(el, wheelMotor[w], t, c, true));
     $('#ovHead').textContent = imu.ok ? `${fx(imu.e[0], 0)}°` : '--';
     $('#ovRoll').textContent = imu.ok ? `${fx(imu.e[1], 1)}°` : '--';
@@ -439,7 +463,9 @@ function renderTelemetry() {
     $('#ovMotA').textContent = `${fx(motorA)} A`;
     $('#ovNet').textContent = netSummary(t.net);
     $('#ovPort').textContent = t.port.st;
-    $('#ovClients').textContent = t.sys.ws;
+    $('#ovScr').textContent = scrSummary(t.scr);
+    renderTiles(t);
+    renderSensors(t);
     $('#ovRtt').textContent = S.rtt != null ? `${Math.round(S.rtt)} ms` : '--';
   }
   powerSpark.push(t.pw && t.pw.ok ? t.pw.a : motorA);
@@ -456,13 +482,13 @@ function renderTelemetry() {
       bar.classList.toggle('rev', d < 0);
       $(`[data-wt="${i}"]`).textContent = `${pct(d)}`;
     });
-    drive.hint();
   }
+  drive.hint();
 
   // motors
   motorCards.forEach((card, i) => {
     sparks[i].push(t.m.a[i]);
-    if (S.page === 'motors') renderMotor(card, i, t, c, false);
+    if (S.page === 'setup') renderMotor(card, i, t, c, false);
   });
 
   // sensors
@@ -470,21 +496,42 @@ function renderTelemetry() {
     gyroChart.push(imu.g); accChart.push(imu.l); magChart.push(imu.m);
   }
   if (t.pw && t.pw.ok) pwrChart.push([t.pw.a, t.pw.v]);
-  if (S.page === 'sensors') renderSensors(t);
-  if (S.page === 'ports') {
+  if (S.page === 'setup') {
+    renderSensors(t);
+    renderSummaries(t, c);
     $('#portState').textContent = t.port.st;
     $('#portCounts').textContent = `${t.port.rx} / ${t.port.tx} / ${t.port.err}`;
     $('#ioVal').textContent = t.io < 0 ? '-' : t.io;
-  }
-  if (S.page === 'network') renderNet(t.net);
-  if (S.page === 'system') {
+    renderNet(t.net);
     $('#yUp').textContent = uptime(t.up);
-    const c = t.sys.ctl;
-    if (c) $('#yCtl').textContent = `${c.hz} Hz, step ${c.max} µs, worst gap ${(c.gap / 1000).toFixed(1)} ms`;
+    const ctl = t.sys.ctl;
+    if (ctl) $('#yCtl').textContent = `${ctl.hz} Hz, step ${ctl.max} µs, worst gap ${(ctl.gap / 1000).toFixed(1)} ms`;
     $('#yHz').textContent = t.sys.gap != null ? `${t.sys.hz} Hz, worst gap ${t.sys.gap} ms` : `${t.sys.hz} Hz`;
     $('#yHeap').textContent = `${Math.round(t.sys.heap / 1024)} kB`;
     $('#yTemp').textContent = `${fx(t.sys.ct, 1)} °C`;
   }
+  if (S.page === 'code') code.state();
+  if (S.page === 'lights') lightsNote();
+}
+
+function scrSummary(scr) {
+  if (!scr) return '--';
+  const one = (s) => (!s ? 'off' : s.st === 'run' ? 'running' : s.st === 'err' ? 'error' : 'off');
+  return `lights ${one(scr.l)}, sensors ${one(scr.s)}`;
+}
+
+function renderSummaries(t, c) {
+  const bad = t.m.s.map((s, i) => ({ s: ST[s], i })).filter((x) => x.s === 'fault' || x.s === 'open');
+  const off = t.m.s.filter((s) => ST[s] === 'off').length;
+  $('#sumMotors').textContent = bad.length ? bad.map((x) => `M${x.i + 1} ${ST_TEXT[x.s]}`).join(', ')
+    : `${4 - off} of 4 enabled${t.arm ? ', armed' : ''}`;
+  $('#sumMotors').classList.toggle('warn', bad.length > 0);
+  const imu = t.imu || {}, p = t.pw || {};
+  $('#sumSensors').textContent = `IMU ${imu.ok ? 'OK' : 'not found'} · battery monitor ${p.ok ? 'OK' : 'not found'}`;
+  $('#sumSensors').classList.toggle('warn', !imu.ok || !p.ok);
+  $('#sumPorts').textContent = `drive from ${SRC_TEXT[c.ctrl ? c.ctrl.src : 'any']} · J6 ${t.port.st}`;
+  $('#sumNet').textContent = netSummary(t.net);
+  $('#sumSys').textContent = `firmware ${S.info ? S.info.fw : '--'} · up ${uptime(t.up)}`;
 }
 
 function netSummary(n) {
@@ -545,7 +592,6 @@ function renderMotor(el, i, t, c, compact) {
 
 function renderSensors(t) {
   const imu = t.imu || {};
-  $('#imuNote').hidden = !!imu.ok;
   $('#sHead').textContent = imu.ok ? `${fx(imu.e[0], 1)}°` : '--';
   $('#sRoll').textContent = imu.ok ? `${fx(imu.e[1], 1)}°` : '--';
   $('#sPitch').textContent = imu.ok ? `${fx(imu.e[2], 1)}°` : '--';
@@ -803,52 +849,121 @@ class View3D {
 }
 
 /* ================================================================ drive */
+// A drag area. axes: 'xy' (joystick), 'y' (up/down only) or 'x' (left/right only). Springs back on release.
+class Stick {
+  constructor(el, onRelease) {
+    this.el = el; this.knob = $('.knob', el); this.x = 0; this.y = 0; this.active = false; this.id = null;
+    const setFrom = (e) => {
+      const rc = el.getBoundingClientRect(), ax = el.dataset.axes;
+      let x = ((e.clientX - rc.left) / rc.width) * 2 - 1, y = -(((e.clientY - rc.top) / rc.height) * 2 - 1);
+      if (ax === 'y') x = 0;
+      if (ax === 'x') y = 0;
+      const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+      this.x = x; this.y = y;
+      const k = ax === 'xy' ? 0.39 : 0.4;
+      this.knob.style.transform = `translate(${x * rc.width * k}px, ${-y * rc.height * k}px)`;
+    };
+    el.addEventListener('pointerdown', (e) => {
+      if (this.active) return;
+      el.setPointerCapture(e.pointerId); this.id = e.pointerId; this.active = true; el.classList.add('active'); setFrom(e);
+    });
+    el.addEventListener('pointermove', (e) => { if (this.active && e.pointerId === this.id) setFrom(e); });
+    const up = (e) => { if (e.pointerId === this.id) { this.release(); onRelease(); } };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  }
+  release() {
+    if (!this.active && !this.x && !this.y) return;
+    this.active = false; this.id = null; this.x = this.y = 0;
+    this.el.classList.remove('active'); this.knob.style.transform = '';
+  }
+}
+
+const DRIVE_MODES = {
+  arrows: 'Hold the arrows: up/down on the left drives, left/right on the right turns. Keys W A S D or the arrow keys, Shift for half speed, Space stops.',
+  joy: 'Drag the stick to drive. Keys W A S D or the arrow keys also work, Space stops.',
+  two: 'Left stick: forward and back. Right stick: turn. Keys W A S D or the arrow keys also work, Space stops.',
+  tank: 'Each stick drives one side. Keys: W/S left side, arrow up/down right side. Space stops.',
+};
+const KEY_ARROW = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
+
 const drive = {
-  pad: { active: false, x: 0, y: 0 },
+  mode: localStorage.getItem('tink.ctl') || 'arrows',
   keys: new Set(),
-  mode: 'arcade',
+  held: new Map(),  // on-screen arrows: pointerId -> arrow
   out: { x: 0, y: 0, l: 0, r: 0 },
   source: 'none',
   releaseAt: 0,
-  gp: null,
 
   init() {
-    const pad = $('#pad'), knob = $('#knob');
-    const setFrom = (e) => {
-      const rc = pad.getBoundingClientRect();
-      let x = ((e.clientX - rc.left) / rc.width) * 2 - 1, y = -(((e.clientY - rc.top) / rc.height) * 2 - 1);
-      const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
-      this.pad.x = x; this.pad.y = y;
-      knob.style.transform = `translate(${x * rc.width * 0.39}px, ${-y * rc.height * 0.39}px)`;
-    };
-    pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); this.pad.active = true; pad.classList.add('active'); setFrom(e); });
-    pad.addEventListener('pointermove', (e) => { if (this.pad.active) setFrom(e); });
-    const up = () => { if (!this.pad.active) return; this.pad.active = false; this.pad.x = this.pad.y = 0; pad.classList.remove('active'); knob.style.transform = ''; this.releaseAt = performance.now(); };
-    pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up);
+    const rel = () => { this.releaseAt = performance.now(); };
+    this.pad = new Stick($('#pad'), rel);
+    this.sl = new Stick($('#stickL'), rel);
+    this.sr = new Stick($('#stickR'), rel);
 
-    const KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'];
+    // on-screen arrows: each finger holds its own button, so up + right together works
+    $$('.arw').forEach((b) => {
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); this.held.set(e.pointerId, b.dataset.a); this.paintArrows(); });
+      const up = (e) => { if (this.held.delete(e.pointerId)) { rel(); this.paintArrows(); } };
+      b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+    });
+
+    const KEYS = [...Object.keys(KEY_ARROW), 'ShiftLeft', 'ShiftRight'];
     document.addEventListener('keydown', (e) => {
       if (S.page !== 'drive' || isTyping(e.target) || !KEYS.includes(e.code)) return;
-      e.preventDefault(); this.keys.add(e.code);
+      e.preventDefault(); this.keys.add(e.code); this.paintArrows();
     });
-    document.addEventListener('keyup', (e) => { if (this.keys.delete(e.code)) this.releaseAt = performance.now(); });
+    document.addEventListener('keyup', (e) => { if (this.keys.delete(e.code)) { rel(); this.paintArrows(); } });
     window.addEventListener('blur', () => this.release());
 
-    $('#spd').addEventListener('input', (e) => { $('#spdOut').textContent = `${e.target.value}%`; localStorage.setItem('tink.spd', e.target.value); });
-    const sv = localStorage.getItem('tink.spd'); if (sv) { $('#spd').value = sv; $('#spdOut').textContent = `${sv}%`; }
-    $('#driveMode').addEventListener('click', (e) => {
+    $('#ctlMode').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.setMode(b.dataset.v); });
+    this.setMode(this.mode);
+
+    const spd = $('#spd');
+    const showSpd = () => {
+      $('#spdOut').textContent = `${spd.value}%`;
+      $$('#spdPreset button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === spd.value)));
+    };
+    spd.addEventListener('input', () => { localStorage.setItem('tink.spd', spd.value); showSpd(); });
+    $('#spdPreset').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
-      this.mode = b.dataset.v;
-      $$('#driveMode button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      spd.value = b.dataset.v; localStorage.setItem('tink.spd', spd.value); showSpd();
     });
+    const sv = localStorage.getItem('tink.spd'); if (sv) spd.value = sv;
+    showSpd();
+
     window.addEventListener('gamepadconnected', (e) => { $('#dPad').textContent = e.gamepad.id.replace(/\(.*\)/, '').trim().slice(0, 32); });
     window.addEventListener('gamepaddisconnected', () => { $('#dPad').textContent = 'not connected'; });
     setInterval(() => this.tick(), 50);
   },
 
+  setMode(m) {
+    if (!DRIVE_MODES[m]) m = 'arrows';
+    this.release();
+    this.mode = m;
+    localStorage.setItem('tink.ctl', m);
+    $('#stage').dataset.mode = m;
+    $('#stickR').dataset.axes = m === 'tank' ? 'y' : 'x';
+    $$('#ctlMode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === m)));
+    $('#dThrL').textContent = m === 'tank' ? 'Left' : 'Throttle';
+    $('#dTurnL').textContent = m === 'tank' ? 'Right' : 'Turn';
+    this.hint();
+  },
+
+  pressed() {  // arrows held on screen or on the keyboard
+    const p = new Set(this.held.values());
+    this.keys.forEach((k) => { if (KEY_ARROW[k]) p.add(KEY_ARROW[k]); });
+    return p;
+  },
+  paintArrows() {
+    const p = this.pressed();
+    $$('.arw').forEach((b) => b.classList.toggle('on', p.has(b.dataset.a)));
+  },
+
   release() {
-    this.keys.clear();
-    if (this.pad.active) { this.pad.active = false; this.pad.x = this.pad.y = 0; $('#pad').classList.remove('active'); $('#knob').style.transform = ''; }
+    this.keys.clear(); this.held.clear();
+    [this.pad, this.sl, this.sr].forEach((s) => s && s.release());
+    if (this.pad) this.paintArrows();
   },
 
   readGamepad() {
@@ -864,47 +979,65 @@ const drive = {
 
   tick() {
     let x = 0, y = 0, l = null, r = null, src = 'none';
-    const half = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.5 : 1;
+    const m = this.mode;
     const gp = this.readGamepad();
-    if (this.pad.active) { x = this.pad.x; y = this.pad.y; src = 'touch pad'; }
-    else if ([...this.keys].some((k) => !k.startsWith('Shift'))) {
+    const touch = this.held.size || this.pad.active || this.sl.active || this.sr.active;
+    const keyArrows = [...this.keys].some((k) => KEY_ARROW[k]);
+    if (touch) {
+      if (m === 'arrows') {
+        const p = new Set(this.held.values());
+        y = (p.has('up') ? 1 : 0) - (p.has('down') ? 1 : 0);
+        x = (p.has('right') ? 1 : 0) - (p.has('left') ? 1 : 0);
+        src = 'arrows';
+      } else if (m === 'joy') { x = this.pad.x; y = this.pad.y; src = 'joystick'; }
+      else if (m === 'two') { y = this.sl.y; x = this.sr.x; src = 'two sticks'; }
+      else { l = this.sl.y; r = this.sr.y; src = 'tank sticks'; }
+    } else if (keyArrows) {
+      const half = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.5 : 1;
       const k = (c) => (this.keys.has(c) ? 1 : 0);
-      if (this.mode === 'tank') { l = (k('KeyW') - k('KeyS')) * half; r = (k('ArrowUp') - k('ArrowDown')) * half; }
-      else { y = (k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown')) * half; x = (k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft')) * half; }
-      y = clamp(y, -1, 1); x = clamp(x, -1, 1);
+      if (m === 'tank') { l = (k('KeyW') - k('KeyS')) * half; r = (k('ArrowUp') - k('ArrowDown')) * half; }
+      else {
+        y = clamp(k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown'), -1, 1) * half;
+        x = clamp(k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft'), -1, 1) * half;
+      }
       src = 'keyboard';
     } else if (gp && (gp.lx || gp.ly || gp.rx || gp.ry)) {
-      if (this.mode === 'tank') { l = gp.ly; r = gp.ry; } else { y = gp.ly; x = gp.rx || gp.lx; }
+      if (m === 'tank') { l = gp.ly; r = gp.ry; } else { y = gp.ly; x = gp.rx || gp.lx; }
       src = 'gamepad';
     }
     const active = src !== 'none';
     if (active) this.releaseAt = performance.now();
     this.source = src;
     const k = Number($('#spd').value) / 100;
-    if (this.mode === 'tank' && l == null) { l = clamp(y + x, -1, 1); r = clamp(y - x, -1, 1); }
+    if (m === 'tank' && l == null) { l = clamp(y + x, -1, 1); r = clamp(y - x, -1, 1); }
     this.out = { x: x * k, y: y * k, l: (l || 0) * k, r: (r || 0) * k };
     if (S.page === 'drive') {
-      $('#dThr').textContent = this.mode === 'tank' ? `L ${pct(this.out.l)}` : pct(this.out.y);
-      $('#dTurn').textContent = this.mode === 'tank' ? `R ${pct(this.out.r)}` : pct(this.out.x);
+      $('#dThr').textContent = pct(m === 'tank' ? this.out.l : this.out.y);
+      $('#dTurn').textContent = pct(m === 'tank' ? this.out.r : this.out.x);
       $('#dInput').textContent = src;
     }
     // keep sending while active, and for 300 ms after release so the rover sees the zero
     if (!S.connected || !(active || performance.now() - this.releaseAt < 300)) return;
     if (!S.tel || !S.tel.arm) return;
-    if (this.mode === 'tank') send({ t: 'tank', l: +this.out.l.toFixed(3), r: +this.out.r.toFixed(3) });
+    if (m === 'tank') send({ t: 'tank', l: +this.out.l.toFixed(3), r: +this.out.r.toFixed(3) });
     else send({ t: 'drive', x: +this.out.x.toFixed(3), y: +this.out.y.toFixed(3) });
   },
 
   hint() {
-    const h = $('#padHint'), t = S.tel, c = S.cfg;
+    const t = S.tel, c = S.cfg;
     const mine = S.kind === 'ws' ? 'web' : 'usb';
-    let msg = 'Drag the pad, use W A S D or the arrow keys, or a gamepad. Space stops.', warn = false;
-    if (c && c.ctrl.src !== 'any' && c.ctrl.src !== mine) { msg = `Driving is locked to ${SRC_TEXT[c.ctrl.src]}. Change it under Ports.`; warn = true; }
-    else if (t && t.es) { msg = 'Emergency stop is on. Hold the arm button to clear it.'; warn = true; }
-    else if (t && !t.arm) { msg = 'Hold the arm button (top right) to drive.'; warn = true; }
-    if (this.mode === 'tank' && !warn) msg = 'Tank: W/S left side, arrow up/down right side, or both gamepad sticks.';
-    h.textContent = msg; h.classList.toggle('warn', warn);
-    $('#pad').classList.toggle('locked', warn);
+    const locked = c && c.ctrl.src !== 'any' && c.ctrl.src !== mine;
+    let note = '';
+    if (!S.connected) note = 'Not connected to the rover.';
+    else if (locked) note = `Driving is locked to ${SRC_TEXT[c.ctrl.src]}. Change it in Setup › Ports and control.`;
+    else if (t && t.es) note = `Emergency stop${t.why ? `: ${t.why}` : ''}. Hold the arm button to clear it.`;
+    else if (t && !t.arm) note = 'The motors are off. Hold the arm button to drive.';
+    $('#driveNote').hidden = !note;
+    $('#driveNoteText').textContent = note;
+    $('#armInline').hidden = !S.connected || !t || t.arm || locked;
+    $('#armInline').textContent = t && t.es ? 'Hold to reset' : 'Hold to arm';
+    $('#stage').classList.toggle('locked', !!note);
+    $('#padHint').textContent = DRIVE_MODES[this.mode];
   },
 };
 
@@ -1020,6 +1153,7 @@ const FX_HINT = {
   solid: 'Both strips in one colour.',
   rainbow: 'A slow rainbow along both strips.',
   scanner: 'A light sweeping back and forth in the chosen colour.',
+  custom: 'Drawn by your lights script (Code page). Its controls appear below.',
   off: 'Both strips dark.',
 };
 const lights = {
@@ -1048,6 +1182,7 @@ const lights = {
           case 'rainbow': { const h = (t * 0.2 + i / n) % 1; rgb = hsl(h); break; }
           case 'scanner': { const pos = (0.5 - 0.5 * Math.cos(t * 2.5)) * (n - 1); const k = Math.max(0, 1 - Math.abs(i - pos) / 3); rgb = base.map((v) => v * k); break; }
           case 'eyes': rgb = eyePx[s][i] || [0, 0, 0]; break;
+          case 'custom': rgb = [46, 52, 64]; break;  // drawn by the script on the rover; no preview here
           case 'drive': rgb = s === 0 ? [255, 242, 217] : [255, 0, 0].map((v) => v * (tel.arm ? 1 : 0.35)); break;
           case 'status': {
             const breathe = 0.25 + 0.75 * (0.5 - 0.5 * Math.cos((t * 6.2832) / 3));
@@ -1188,6 +1323,500 @@ const eyeSim = {
 function hsl(h) {
   const f = (n) => { const k = (n + h * 12) % 12; return 255 * (0.5 - 0.5 * Math.max(-1, Math.min(k - 3, 9 - k, 1))); };
   return [f(0), f(8), f(4)];
+}
+
+/* ================================================================ code blocks (Lua scripts) */
+const STARTER = {
+  lights: `-- Lights script. Pick the "Custom" effect on the Lights page to see it.
+-- Each frame starts dark: set the pixels you want lit.
+ui.color("col", "Colour", "#00a0ff")
+ui.slider("speed", "Wave speed", 0, 10, 3)
+
+function frame(t, rover)
+  local r, g, b = ui.get("col")
+  for s = 1, 2 do
+    for i = 1, led.count(s) do
+      local k = 0.5 + 0.5 * math.sin(t * ui.get("speed") + i * 0.6)   -- a gentle wave
+      led.set(s, i, r * k, g * k, b * k)
+    end
+  end
+end
+`,
+  sensors: `-- Sensors script. Declare values with sensor.add, then publish them in read().
+interval = 1000   -- ms between read() calls
+sensor.add("uptime", "Uptime", "s", {decimals = 0})
+
+function setup()
+  -- wake up your sensor here
+end
+
+function read()
+  sensor.set("uptime", millis() / 1000)
+end
+`,
+};
+
+const EXAMPLES = {
+  lights: {
+    'Scanner with controls': `-- A light sweeping back and forth. Speed, colour and tail are set on the Lights page.
+ui.slider("speed", "Speed", 0.2, 5, 1.5, 0.1)
+ui.color("col", "Colour", "#ff1a00")
+ui.slider("tail", "Tail length", 1, 8, 3, 1)
+
+function frame(t, rover)
+  local r, g, b = ui.get("col")
+  local tail = ui.get("tail")
+  for s = 1, 2 do
+    local n = led.count(s)
+    local pos = (0.5 - 0.5 * math.cos(t * ui.get("speed") * math.pi)) * (n - 1) + 1
+    for i = 1, n do
+      local k = math.max(0, 1 - math.abs(i - pos) / tail)
+      led.set(s, i, r * k, g * k, b * k)
+    end
+  end
+end
+`,
+    'Battery gauge': `-- Strip 1 is a battery gauge: green when full, red when empty. Strip 2 shows the state.
+function frame(t, rover)
+  local n = led.count(1)
+  local pct = rover.battery or 0
+  local lit = math.floor(pct / 100 * n + 0.5)
+  for i = 1, lit do
+    led.set(1, i, led.hsv(pct / 300, 1, 1))   -- hue 0 = red, 1/3 = green
+  end
+  if rover.estop then
+    if t % 0.5 < 0.25 then led.fill(2, 255, 0, 0) end
+  elseif rover.armed then
+    led.fill(2, 0, 255, 80)
+  else
+    led.fill(2, 0, 60, 255)
+  end
+end
+`,
+    'Police lights': `-- Red and blue flashes, switched on the Lights page. "White flash" gives a short burst.
+ui.toggle("on", "Police lights", true)
+ui.button("flash", "White flash")
+local flashUntil = 0
+
+function frame(t, rover)
+  if ui.pressed("flash") then flashUntil = t + 0.4 end
+  if t < flashUntil then
+    led.fill(1, 255, 255, 255)
+    led.fill(2, 255, 255, 255)
+    return
+  end
+  if not ui.get("on") then return end
+  local phase = math.floor(t * 8) % 4       -- left half, pause, right half, pause
+  for s = 1, 2 do
+    local n = led.count(s)
+    for i = 1, n do
+      local left = i <= n / 2
+      if left and phase == 0 then led.set(s, i, 255, 0, 0) end
+      if not left and phase == 2 then led.set(s, i, 0, 0, 255) end
+    end
+  end
+end
+`,
+    'Speed bar and indicators': `-- Front strip: a bar that grows with speed (blue forward, violet reverse).
+-- Rear strip: tail light, with orange indicators when turning.
+function frame(t, rover)
+  local n = led.count(1)
+  local lit = math.floor(math.abs(rover.throttle) * n + 0.5)
+  for i = 1, lit do
+    if rover.throttle >= 0 then led.set(1, i, 0, 120, 255) else led.set(1, i, 160, 0, 255) end
+  end
+  local m = led.count(2)
+  led.fill(2, 60, 0, 0)
+  local blink = t % 0.7 < 0.35
+  if blink and rover.turn > 0.15 then
+    for i = m - m // 4 + 1, m do led.set(2, i, 255, 120, 0) end
+  end
+  if blink and rover.turn < -0.15 then
+    for i = 1, m // 4 do led.set(2, i, 255, 120, 0) end
+  end
+end
+`,
+    'Obstacle warning': `-- Uses rover.s.dist from the "Distance (VL53L0X)" sensors example:
+-- the closer an obstacle, the redder the lights and the faster they flash.
+function frame(t, rover)
+  local d = rover.s.dist
+  for s = 1, 2 do
+    if not d then
+      led.fill(s, 0, 0, 40)
+    else
+      local k = math.max(0, math.min(1, 1 - d / 100))   -- 100 cm or more = calm green
+      if k < 0.1 or (t * (1 + 8 * k)) % 1 < 0.5 then led.fill(s, led.hsv(0.33 * (1 - k), 1, 1)) end
+    end
+  end
+end
+`,
+  },
+  sensors: {
+    'Temperature and humidity (SHT3x)': `-- Temperature and humidity from an SHT30/SHT31/SHT35 on the sensor bus
+-- (address 0x44, or 0x45 when its ADDR pin is high).
+local ADDR = 0x44
+interval = 500
+sensor.add("temp", "Temperature", "°C", {decimals = 1, warn_above = 45})
+sensor.add("hum", "Humidity", "%", {decimals = 0, min = 0, max = 100})
+
+function setup()
+  if not i2c.probe(ADDR) then print("No SHT3x at 0x44. Check the wiring, or try 0x45.") end
+  i2c.write(ADDR, 0x24, 0x00)          -- start the first measurement
+end
+
+function read()
+  local d = {i2c.read(ADDR, nil, 6)}   -- the result of the measurement started last time
+  if #d == 6 then
+    local t = (d[1] << 8) | d[2]
+    local h = (d[4] << 8) | d[5]
+    sensor.set("temp", -45 + 175 * t / 65535)
+    sensor.set("hum", 100 * h / 65535)
+  else
+    sensor.set("temp", nil)
+    sensor.set("hum", nil)
+  end
+  i2c.write(ADDR, 0x24, 0x00)          -- start the next one (ready after 15 ms)
+end
+`,
+    'Distance (VL53L0X)': `-- Distance from a VL53L0X time-of-flight sensor (address 0x29) in its simple single-shot mode.
+-- Emergency-stops the rover when something is closer than STOP_CM while it drives forward.
+local ADDR = 0x29
+local STOP_CM = 12
+interval = 60
+sensor.add("dist", "Distance", "cm", {min = 0, max = 200, warn_below = 25, decimals = 0})
+
+function setup()
+  local id = i2c.read(ADDR, 0xC0, 1)
+  if id ~= 0xEE then print("No VL53L0X found (model id " .. tostring(id) .. ")") end
+  i2c.write(ADDR, 0x00, 0x01)          -- start a measurement
+end
+
+function read()
+  local status = i2c.read(ADDR, 0x13, 1)
+  if not status or status & 0x07 == 0 then return end   -- not ready yet
+  local hi, lo = i2c.read(ADDR, 0x1E, 2)
+  i2c.write(ADDR, 0x0B, 0x01)          -- clear the ready flag
+  i2c.write(ADDR, 0x00, 0x01)          -- start the next measurement
+  if not hi then return end
+  local mm = (hi << 8) | lo
+  if mm > 20 and mm < 2000 then sensor.set("dist", mm / 10) else sensor.set("dist", nil) end
+  local cm = sensor.get("dist")
+  if cm and cm < STOP_CM and rover.armed and rover.throttle > 0.05 then
+    rover.estop("obstacle at " .. math.floor(cm) .. " cm")
+  end
+end
+`,
+    'Bumper switch (GPIO35)': `-- A bumper switch between GPIO35 (J6 pin 8) and GND: pressing it stops the rover.
+-- Set Setup > Ports > Spare pin GPIO35 to Off first, so the script may use the pin.
+interval = 20
+sensor.add("bump", "Bumper", "", {decimals = 0, warn_above = 0.5})
+local was = 0
+
+function setup()
+  gpio.mode(35, "in_pullup")
+end
+
+function read()
+  local pressed = gpio.read(35) == 0 and 1 or 0
+  sensor.set("bump", pressed)
+  if pressed == 1 and was == 0 then
+    print("bumper hit")
+    if rover.armed then rover.estop("bumper") end
+  end
+  was = pressed
+end
+`,
+    'I2C scan': `-- Lists everything on the sensor bus in the console (Setup > System) every 5 s,
+-- and shows how many devices answered on the Status page.
+interval = 5000
+sensor.add("found", "I2C devices", "", {decimals = 0})
+
+function read()
+  local list = {}
+  for a = 0x08, 0x77 do
+    if i2c.probe(a) then list[#list + 1] = string.format("0x%02X", a) end
+  end
+  sensor.set("found", #list)
+  print("I2C: " .. (#list > 0 and table.concat(list, " ") or "nothing answered"))
+end
+`,
+  },
+};
+
+const code = {
+  tab: localStorage.getItem('tink.codeTab') || 'lights',
+  buf: { lights: { text: null, saved: null }, sensors: { text: null, saved: null } },
+  incoming: { lights: '', sensors: '' },
+  decl: { ver: -1, ui: [], sensors: [] },
+  saving: null,
+  saveErr: { lights: '', sensors: '' },
+
+  init() {
+    const ta = $('#codeText');
+    $('#codeTab').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.v); });
+    ta.addEventListener('input', () => { this.cur().text = ta.value; this.draft(); this.gutter(); this.dirty(); });
+    ta.addEventListener('scroll', () => { $('#codeGutter').scrollTop = ta.scrollTop; });
+    ta.addEventListener('keydown', (e) => this.key(e));
+    $('#codeSave').addEventListener('click', () => this.save());
+    $('#codeRun').addEventListener('click', () => send({ t: 'script', w: this.tab, op: 'run' }));
+    $('#codeStop').addEventListener('click', () => send({ t: 'script', w: this.tab, op: 'stop' }));
+    $('#codeRevert').addEventListener('click', () => {
+      const b = this.cur();
+      if (b.saved == null) return;
+      b.text = b.saved; localStorage.removeItem(`tink.code.${this.tab}`); this.fill();
+    });
+    $('#codeExample').addEventListener('change', (e) => {
+      const name = e.target.value; e.target.value = '';
+      if (!name) return;
+      const b = this.cur();
+      if (this.isDirty() && !confirm('Replace your unsaved changes with the example?')) return;
+      b.text = EXAMPLES[this.tab][name]; this.draft(); this.fill();
+    });
+    $('#codeErrGo').addEventListener('click', () => this.goLine(this.errLine()));
+    // links that open a given script
+    document.addEventListener('click', (e) => { const a = e.target.closest('a[data-tab]'); if (a) this.show(a.dataset.tab); });
+    this.show(this.tab);
+  },
+
+  cur() { return this.buf[this.tab]; },
+  isDirty() { const b = this.cur(); return b.text != null && b.saved != null && b.text !== b.saved; },
+  draft() {
+    const b = this.cur();
+    if (b.saved != null && b.text !== b.saved) localStorage.setItem(`tink.code.${this.tab}`, b.text);
+    else localStorage.removeItem(`tink.code.${this.tab}`);
+  },
+
+  show(w) {
+    if (!this.buf[w]) w = 'lights';
+    this.tab = w;
+    localStorage.setItem('tink.codeTab', w);
+    $$('#codeTab button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === w)));
+    const sel = $('#codeExample');
+    sel.innerHTML = '<option value="">Load an example...</option>';
+    Object.keys(EXAMPLES[w]).forEach((n) => { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); });
+    $('#apiLights').hidden = w !== 'lights';
+    $('#apiSensors').hidden = w !== 'sensors';
+    $('#codeWhat').textContent = w === 'lights'
+      ? 'Draws the NeoPixels when the light effect is Custom, and adds controls to the Lights page.'
+      : 'Reads extra sensors on the I2C bus or a free pin. Values show up on the Status page.';
+    this.fill();
+    this.state();
+  },
+
+  fill() {
+    const b = this.cur(), ta = $('#codeText');
+    ta.value = b.text != null ? b.text : '';
+    ta.placeholder = S.connected ? 'Loading the script from the rover...' : 'Connect to the rover to edit its scripts.';
+    this.gutter(); this.dirty();
+  },
+
+  gutter() {
+    const n = $('#codeText').value.split('\n').length;
+    const g = $('#codeGutter');
+    if (g.dataset.n !== String(n)) { g.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); g.dataset.n = n; }
+    g.scrollTop = $('#codeText').scrollTop;
+  },
+
+  dirty() {
+    const b = this.cur();
+    $('#codeDirty').textContent = this.isDirty() ? 'Unsaved changes' : (b.saved != null ? 'Saved on the rover' : '');
+    $('#codeRevert').disabled = !this.isDirty();
+  },
+
+  key(e) {
+    const ta = e.target;
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); this.save(); return; }
+    if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const s = ta.selectionStart, v = ta.value;
+      if (e.shiftKey) {
+        const ls = v.lastIndexOf('\n', s - 1) + 1;
+        if (v.slice(ls, ls + 2) === '  ') { ta.setRangeText('', ls, ls + 2, 'end'); ta.selectionStart = ta.selectionEnd = Math.max(ls, s - 2); }
+      } else ta.setRangeText('  ', s, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      // keep the indentation of the line above, one more after "then", "do", "function ..." and "else"
+      e.preventDefault();
+      const s = ta.selectionStart, v = ta.value;
+      const line = v.slice(v.lastIndexOf('\n', s - 1) + 1, s);
+      let ind = line.match(/^\s*/)[0];
+      if (/(\bthen|\bdo|\belse|\brepeat|\bfunction\b.*\)|\{)\s*(--.*)?$/.test(line)) ind += '  ';
+      ta.setRangeText(`\n${ind}`, s, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+    }
+  },
+
+  save() {
+    if (!S.connected) return toast('Connect to the rover first', 'w');
+    const w = this.tab, text = $('#codeText').value;
+    this.cur().text = text;
+    // In pieces of at most ~380 JSON characters: the USB serial line buffer on the rover is 512 bytes.
+    const cps = [...text];
+    let i = 0, part = 0;
+    do {
+      let n = 300, piece;
+      for (;;) { piece = cps.slice(i, i + n).join(''); if (JSON.stringify(piece).length <= 380 || n <= 16) break; n = Math.floor(n / 2); }
+      i += n;
+      send({ t: 'script', w, op: 'put', part: part++, last: i >= cps.length, src: piece });
+    } while (i < cps.length);
+    this.saving = { w, text };
+    this.saveErr[w] = '';
+    $('#codeSave').disabled = true;
+    setTimeout(() => { $('#codeSave').disabled = false; }, 1500);
+  },
+
+  onAck(m) {
+    if (!this.saving) { if (m.msg) toast(m.msg, m.ok ? 'i' : 'e'); return; }
+    const { w, text } = this.saving;
+    this.saving = null;
+    $('#codeSave').disabled = false;
+    if (m.ok) {
+      this.buf[w].saved = text;
+      if (this.buf[w].text === text) localStorage.removeItem(`tink.code.${w}`);
+      toast(m.msg || 'Saved');
+    } else {
+      this.saveErr[w] = m.msg || 'Could not save';
+      toast(`Not saved: ${this.saveErr[w]}`, 'e');
+    }
+    if (w === this.tab) { this.dirty(); this.state(); }
+  },
+
+  onSrc(m) {
+    const w = m.w;
+    if (!this.buf[w]) return;
+    if (m.part === 0) this.incoming[w] = '';
+    this.incoming[w] += m.src || '';
+    if (!m.last) return;
+    const b = this.buf[w], saved = this.incoming[w];
+    const draft = localStorage.getItem(`tink.code.${w}`);
+    const untouched = b.text == null || b.text === b.saved;
+    b.saved = saved;
+    if (untouched) b.text = draft != null && draft !== saved ? draft : (saved || STARTER[w]);
+    if (w === this.tab) this.fill();
+  },
+
+  onConnect() {
+    ['lights', 'sensors'].forEach((w) => send({ t: 'script', w, op: 'get' }));
+  },
+
+  errText() {
+    const scr = S.tel && S.tel.scr, w = this.tab;
+    if (this.saveErr[w]) return this.saveErr[w];
+    const s = scr && scr[w === 'lights' ? 'l' : 's'];
+    return s && s.st === 'err' ? s.err || 'error' : '';
+  },
+  errLine() { const m = /(?:^|\s|\]|lights|sensors):(\d+):/.exec(this.errText()); return m ? Number(m[1]) : 0; },
+
+  goLine(n) {
+    if (!n) return;
+    const ta = $('#codeText'), lines = ta.value.split('\n');
+    const start = lines.slice(0, n - 1).reduce((a, l) => a + l.length + 1, 0);
+    ta.focus();
+    ta.setSelectionRange(start, start + (lines[n - 1] || '').length);
+    ta.scrollTop = Math.max(0, (n - 4) * parseFloat(getComputedStyle(ta).lineHeight));
+  },
+
+  state() {
+    const scr = S.tel && S.tel.scr, w = this.tab;
+    const s = scr && scr[w === 'lights' ? 'l' : 's'];
+    const pill = $('#codeState');
+    const st = s ? s.st : '';
+    pill.textContent = { run: 'running', stop: 'stopped', err: 'stopped by an error' }[st] || '--';
+    pill.className = `pill ${{ run: 'run', stop: 'idle', err: 'fault' }[st] || ''}`;
+    const err = this.errText();
+    $('#codeErr').hidden = !err;
+    $('#codeErrText').textContent = err;
+    $('#codeErrGo').hidden = !this.errLine();
+    $('#codeRun').disabled = st === 'run';
+    $('#codeStop').disabled = st !== 'run';
+    if (w === 'lights' && st === 'run' && S.cfg && S.cfg.led.fx !== 'custom') {
+      $('#codeWhat').innerHTML = 'Running. To see it, pick the <a href="#lights">Custom</a> light effect.';
+    }
+  },
+
+  onDecl(m) {
+    this.decl = { ver: m.ver, ui: m.ui || [], sensors: m.sensors || [] };
+    renderLightUi();
+    renderTilesLayout();
+  },
+};
+
+/* custom light controls, declared by the lights script */
+function renderLightUi() {
+  const box = $('#lightUi'), list = code.decl.ui;
+  box.innerHTML = '';
+  list.forEach((u) => {
+    const wrap = document.createElement('label');
+    wrap.className = `field ui-${u.type}`;
+    const name = document.createElement('span');
+    name.textContent = u.label;
+    if (u.type === 'slider') {
+      const out = document.createElement('output'); out.className = 'num';
+      const inp = document.createElement('input');
+      Object.assign(inp, { type: 'range', min: u.min, max: u.max, step: u.step || 'any', value: u.v });
+      const show = () => { out.textContent = +Number(inp.value).toFixed(3); };
+      inp.addEventListener('input', () => { show(); send({ t: 'ui', id: u.id, v: Number(inp.value) }); });
+      name.appendChild(out); wrap.append(name, inp); show();
+    } else if (u.type === 'color') {
+      const inp = document.createElement('input');
+      Object.assign(inp, { type: 'color', value: u.v });
+      inp.addEventListener('input', () => send({ t: 'ui', id: u.id, v: inp.value }));
+      wrap.append(name, inp);
+    } else if (u.type === 'toggle') {
+      wrap.className = 'field check ui-toggle';
+      const inp = document.createElement('input');
+      Object.assign(inp, { type: 'checkbox', checked: !!u.v });
+      inp.addEventListener('change', () => send({ t: 'ui', id: u.id, v: inp.checked }));
+      wrap.append(inp, name);
+    } else if (u.type === 'button') {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = u.label;
+      b.addEventListener('click', () => send({ t: 'ui', id: u.id, v: true }));
+      wrap.append(b);
+    }
+    box.appendChild(wrap);
+  });
+  lightsNote();
+}
+
+function lightsNote() {
+  const scr = S.tel && S.tel.scr, l = scr && scr.l;
+  let t = '';
+  if (!l || l.st === 'stop') t = 'The lights script is not running. Until it runs, the strips show the status colours.';
+  else if (l.st === 'err') t = `The lights script stopped with an error: ${l.err || ''}`;
+  else if (!code.decl.ui.length) t = 'The lights script is running. Declare controls with ui.slider, ui.color, ui.toggle or ui.button and they appear here.';
+  const n = $('#customLightsNote');
+  n.textContent = t;
+  n.classList.toggle('warn', !!(l && l.st === 'err'));
+}
+
+/* custom sensor tiles on the Status page */
+function renderTilesLayout() {
+  const box = $('#customTiles'), list = code.decl.sensors;
+  box.hidden = !list.length;
+  box.innerHTML = '';
+  list.forEach((s) => {
+    const d = document.createElement('div');
+    d.className = 'tile';
+    d.innerHTML = '<span class="lbl"></span><div><span class="num xl">--</span><span class="unit"></span></div><div class="tile-bar"><i></i></div>';
+    $('.lbl', d).textContent = s.label;
+    $('.unit', d).textContent = s.unit;
+    $('.tile-bar', d).hidden = s.min == null || s.max == null;
+    box.appendChild(d);
+  });
+}
+
+function renderTiles(t) {
+  const list = code.decl.sensors, v = (t.scr && t.scr.v) || [];
+  $$('#customTiles .tile').forEach((d, i) => {
+    const s = list[i], x = v[i];
+    if (!s) return;
+    const ok = x != null;
+    $('.num', d).textContent = ok ? Number(x).toFixed(s.dp ?? 1) : '--';
+    const warn = ok && ((s.lo != null && x < s.lo) || (s.hi != null && x > s.hi));
+    d.classList.toggle('warn', warn);
+    if (s.min != null && s.max != null) $('.tile-bar i', d).style.width = `${ok ? clamp((x - s.min) / (s.max - s.min), 0, 1) * 100 : 0}%`;
+  });
 }
 
 /* ================================================================ network page */
@@ -1335,6 +1964,28 @@ function initOta() {
   });
 }
 
+/* ================================================================ setup page */
+function initSetup() {
+  const adv = $('#advToggle');
+  const apply = () => { document.body.classList.toggle('show-adv', adv.checked); localStorage.setItem('tink.adv', adv.checked ? '1' : ''); };
+  adv.checked = !!localStorage.getItem('tink.adv');
+  adv.addEventListener('change', apply);
+  apply();
+  // remember which sections are open
+  $$('.sect').forEach((d) => {
+    const k = `tink.open.${d.id}`, v = localStorage.getItem(k);
+    if (v != null) d.open = v === '1';
+    d.addEventListener('toggle', () => { localStorage.setItem(k, d.open ? '1' : '0'); requestAnimationFrame(() => charts.forEach((ch) => { ch.dirty = true; })); });
+  });
+  // the hold-to-arm button on the Drive page works like the one in the header
+  const big = $('#armBtn'), small = $('#armInline');
+  ['pointerdown', 'pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => small.addEventListener(ev, (e) => {
+    big.dispatchEvent(new PointerEvent(ev, e));
+    small.classList.toggle('holding', ev === 'pointerdown');
+  }));
+  small.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 /* ================================================================ toasts */
 function toast(msg, lvl = 'i') {
   const t = document.createElement('div');
@@ -1361,7 +2012,7 @@ function frame(ts) {
 
 function init() {
   initMotors();
-  views.push(new View3D($('#ovView')), new View3D($('#driveView'), { dist: 6.0, el: 0.5 }), new View3D($('#imuView'), { dist: 6.6 }));
+  views.push(new View3D($('#ovView')));
   powerSpark = new Chart($('#ovPowerSpark'), ['--trace'], { n: 300, sym: false, min: 0.5, fill: true });
   gyroChart = new Chart($('#gyroChart'), ['--ax-x', '--ax-y', '--ax-z'], { min: 20 });
   accChart = new Chart($('#accChart'), ['--ax-x', '--ax-y', '--ax-z'], { min: 1 });
@@ -1376,6 +2027,8 @@ function init() {
   initPorts();
   initNetwork();
   initSystem();
+  initSetup();
+  code.init();
   initConnect();
   window.addEventListener('resize', () => views.forEach((v) => v.resize()));
   requestAnimationFrame(frame);

@@ -20,6 +20,8 @@
     <symbol id="i-lights" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M5 6v2M12 6v2M19 6v2M5 16v2M12 16v2M19 16v2"/></symbol>
     <symbol id="i-network" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.3a9.5 9.5 0 0 1 13 0M8.6 15.6a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19" r="1.2"/></symbol>
     <symbol id="i-system" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-setup" viewBox="0 0 24 24"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/></symbol>
     <symbol id="i-usb" viewBox="0 0 24 24"><path d="M12 2v15M8 6l4-4 4 4M12 13l-5-3v-3M12 11l5-3V5"/><circle cx="12" cy="19.5" r="2.5"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/></symbol>
@@ -55,20 +57,85 @@
 </div>
 
 <nav class="rail" aria-label="Pages">
-  <a href="#overview" data-page="overview"><svg><use href="#i-overview"/></svg><span>Overview</span></a>
   <a href="#drive" data-page="drive"><svg><use href="#i-drive"/></svg><span>Drive</span></a>
-  <a href="#motors" data-page="motors"><svg><use href="#i-motors"/></svg><span>Motors</span></a>
-  <a href="#sensors" data-page="sensors"><svg><use href="#i-sensors"/></svg><span>Sensors</span></a>
-  <a href="#ports" data-page="ports"><svg><use href="#i-ports"/></svg><span>Ports</span></a>
+  <a href="#status" data-page="status"><svg><use href="#i-overview"/></svg><span>Status</span></a>
   <a href="#lights" data-page="lights"><svg><use href="#i-lights"/></svg><span>Lights</span></a>
-  <a href="#network" data-page="network"><svg><use href="#i-network"/></svg><span>Network</span></a>
-  <a href="#system" data-page="system"><svg><use href="#i-system"/></svg><span>System</span></a>
+  <a href="#code" data-page="code"><svg><use href="#i-code"/></svg><span>Code</span></a>
+  <a href="#setup" data-page="setup"><svg><use href="#i-setup"/></svg><span>Setup</span></a>
 </nav>
 
 <main id="main">
 
-<!-- ============================================================ Overview -->
-<section class="page" id="page-overview" data-title="Overview">
+<!-- ============================================================ Drive -->
+<section class="page" id="page-drive" data-title="Drive">
+  <div class="drive-bar">
+    <div class="seg" id="ctlMode" role="radiogroup" aria-label="Controls">
+      <button type="button" data-v="arrows" aria-pressed="true">Arrows</button>
+      <button type="button" data-v="joy" aria-pressed="false">Joystick</button>
+      <button type="button" data-v="two" aria-pressed="false">Two sticks</button>
+      <button type="button" data-v="tank" aria-pressed="false">Tank</button>
+    </div>
+    <div class="speed">
+      <span class="lbl">Speed</span>
+      <div class="seg small" id="spdPreset" role="radiogroup" aria-label="Speed preset">
+        <button type="button" data-v="30">Slow</button>
+        <button type="button" data-v="60">Normal</button>
+        <button type="button" data-v="100">Fast</button>
+      </div>
+      <input type="range" id="spd" min="10" max="100" step="5" value="60" aria-label="Speed limit">
+      <output class="num" id="spdOut">60%</output>
+    </div>
+  </div>
+
+  <div class="drive-note" id="driveNote" hidden>
+    <span id="driveNoteText">Hold the arm button to drive.</span>
+    <button type="button" class="arm-inline" id="armInline">Hold to arm</button>
+  </div>
+
+  <div class="well stage" id="stage" data-mode="arrows">
+    <div class="zone zone-l">
+      <div class="arrows v" aria-label="Forward and back">
+        <button type="button" class="arw" data-a="up" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M12 5 4 17h16z"/></svg></button>
+        <button type="button" class="arw" data-a="down" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M12 19 4 7h16z"/></svg></button>
+      </div>
+      <div class="stick" id="stickL" data-axes="y" aria-label="Left stick"><div class="stick-track"></div><div class="knob"></div></div>
+      <div class="pad stick" id="pad" data-axes="xy" tabindex="0" aria-label="Joystick: drag to drive">
+        <div class="pad-ring r1"></div><div class="pad-ring r2"></div><div class="pad-cross"></div><div class="knob"></div>
+      </div>
+    </div>
+
+    <div class="zone zone-m">
+      <svg viewBox="0 0 200 240" class="tv" aria-label="Wheel outputs">
+        <rect class="tv-body" x="55" y="30" width="90" height="180" rx="14"/>
+        <path class="tv-nose" d="M86 44h28l-14-10z"/>
+        <g class="tv-wheel" data-w="0" transform="translate(28 48)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
+        <g class="tv-wheel" data-w="1" transform="translate(150 48)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
+        <g class="tv-wheel" data-w="2" transform="translate(28 136)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
+        <g class="tv-wheel" data-w="3" transform="translate(150 136)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
+        <text x="39" y="122" class="tv-t" data-wt="0">0</text><text x="161" y="122" class="tv-t" data-wt="1">0</text>
+        <text x="39" y="210" class="tv-t" data-wt="2">0</text><text x="161" y="210" class="tv-t" data-wt="3">0</text>
+      </svg>
+      <div class="drive-read">
+        <div><span class="lbl" id="dThrL">Throttle</span><span class="num" id="dThr">0</span></div>
+        <div><span class="lbl" id="dTurnL">Turn</span><span class="num" id="dTurn">0</span></div>
+      </div>
+    </div>
+
+    <div class="zone zone-r">
+      <div class="arrows h" aria-label="Turn">
+        <button type="button" class="arw" data-a="left" aria-label="Turn left"><svg viewBox="0 0 24 24"><path d="M5 12 17 4v16z"/></svg></button>
+        <button type="button" class="arw" data-a="right" aria-label="Turn right"><svg viewBox="0 0 24 24"><path d="M19 12 7 4v16z"/></svg></button>
+      </div>
+      <div class="stick" id="stickR" data-axes="x" aria-label="Right stick"><div class="stick-track"></div><div class="knob"></div></div>
+    </div>
+  </div>
+
+  <p class="drive-help" id="padHint"></p>
+  <p class="drive-help sub" id="dInputLine">Input: <b id="dInput">none</b> · Gamepad: <b id="dPad">not connected</b></p>
+</section>
+
+<!-- ============================================================ Status -->
+<section class="page" id="page-status" data-title="Status">
   <div class="rover-plan">
     <div class="corner c-m1" data-motor="0"></div>
     <div class="corner c-m2" data-motor="1"></div>
@@ -79,15 +146,21 @@
         <div><span class="lbl">Roll</span><span class="num" id="ovRoll">--</span></div>
         <div><span class="lbl">Pitch</span><span class="num" id="ovPitch">--</span></div>
       </div>
-      <p class="well-note" id="ovImuNote" hidden>No IMU found. Check the BNO055.</p>
+      <div class="view-tools">
+        <button type="button" class="ghost" id="tareBtn" title="Make the current heading 0°">Zero heading</button>
+        <button type="button" class="ghost" id="untareBtn" title="Show the compass heading">Compass</button>
+      </div>
+      <p class="well-note" id="ovImuNote" hidden>No IMU found. Check the BNO055 (Setup › Sensors).</p>
     </div>
     <div class="corner c-m3" data-motor="2"></div>
     <div class="corner c-m4" data-motor="3"></div>
   </div>
 
+  <div class="tiles" id="customTiles" hidden></div>
+
   <div class="strip3">
     <div class="plate">
-      <h3>Power</h3>
+      <h3>Battery</h3>
       <div class="readouts">
         <div><span class="num xl" id="ovV">--</span><span class="unit">V</span></div>
         <div><span class="num xl" id="ovA">--</span><span class="unit">A</span></div>
@@ -97,424 +170,484 @@
       <p class="sub" id="ovPwrNote">Waiting for data</p>
     </div>
     <div class="plate">
-      <h3>Control</h3>
+      <h3>Driving</h3>
       <dl class="facts">
         <dt>State</dt><dd id="ovState">--</dd>
         <dt>Commands from</dt><dd id="ovSrc">--</dd>
-        <dt>Driving allowed from</dt><dd id="ovLock">--</dd>
-        <dt>Total motor current</dt><dd class="num" id="ovMotA">--</dd>
+        <dt>Allowed from</dt><dd id="ovLock">--</dd>
+        <dt>Motor current</dt><dd class="num" id="ovMotA">--</dd>
       </dl>
     </div>
     <div class="plate">
-      <h3>Links</h3>
+      <h3>Connections</h3>
       <dl class="facts">
         <dt>Wi-Fi</dt><dd id="ovNet">--</dd>
-        <dt>Expansion port</dt><dd id="ovPort">--</dd>
-        <dt>Web clients</dt><dd class="num" id="ovClients">--</dd>
+        <dt>Port J6</dt><dd id="ovPort">--</dd>
+        <dt>Code blocks</dt><dd id="ovScr">--</dd>
         <dt>Round trip</dt><dd class="num" id="ovRtt">--</dd>
       </dl>
     </div>
   </div>
-</section>
 
-<!-- ============================================================ Drive -->
-<section class="page" id="page-drive" data-title="Drive">
-  <div class="drive-grid">
-    <div class="well pad-well">
-      <div class="pad" id="pad" tabindex="0" aria-label="Drive pad: drag to drive">
-        <div class="pad-ring r1"></div><div class="pad-ring r2"></div>
-        <div class="pad-cross"></div>
-        <div class="knob" id="knob"></div>
-      </div>
-      <p class="pad-hint" id="padHint">Drag the pad, use W A S D or the arrow keys, or a gamepad. Space stops.</p>
-    </div>
-
-    <div class="drive-side">
-      <div class="well top-view">
-        <svg viewBox="0 0 200 240" class="tv" aria-label="Wheel outputs">
-          <rect class="tv-body" x="55" y="30" width="90" height="180" rx="14"/>
-          <path class="tv-nose" d="M86 44h28l-14-10z"/>
-          <g class="tv-wheel" data-w="0" transform="translate(28 48)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
-          <g class="tv-wheel" data-w="1" transform="translate(150 48)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
-          <g class="tv-wheel" data-w="2" transform="translate(28 136)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
-          <g class="tv-wheel" data-w="3" transform="translate(150 136)"><rect width="22" height="56" rx="5"/><rect class="tv-bar" x="4" width="14" rx="3"/></g>
-          <text x="39" y="122" class="tv-t" data-wt="0">0</text><text x="161" y="122" class="tv-t" data-wt="1">0</text>
-          <text x="39" y="210" class="tv-t" data-wt="2">0</text><text x="161" y="210" class="tv-t" data-wt="3">0</text>
-        </svg>
+  <details class="more">
+    <summary>IMU and power graphs</summary>
+    <div class="chart-row">
+      <div class="plate">
+        <h3>Gyro <small>deg/s</small></h3>
+        <canvas class="chart" id="gyroChart" height="120"></canvas>
+        <div class="axis-legend"><span class="ax x">x <b class="num" id="gx">0</b></span><span class="ax y">y <b class="num" id="gy">0</b></span><span class="ax z">z <b class="num" id="gz">0</b></span></div>
       </div>
       <div class="plate">
-        <label class="field">
-          <span>Speed limit <output class="num" id="spdOut">60%</output></span>
-          <input type="range" id="spd" min="10" max="100" step="5" value="60">
-        </label>
-        <div class="seg" id="driveMode" role="radiogroup" aria-label="Steering">
-          <button type="button" data-v="arcade" aria-pressed="true">Arcade</button>
-          <button type="button" data-v="tank" aria-pressed="false">Tank</button>
-        </div>
-        <dl class="facts tight">
-          <dt>Throttle</dt><dd class="num" id="dThr">0</dd>
-          <dt>Turn</dt><dd class="num" id="dTurn">0</dd>
-          <dt>Input</dt><dd id="dInput">none</dd>
-          <dt>Gamepad</dt><dd id="dPad">not connected</dd>
-        </dl>
+        <h3>Acceleration <small>m/s², gravity removed</small></h3>
+        <canvas class="chart" id="accChart" height="120"></canvas>
+        <div class="axis-legend"><span class="ax x">x <b class="num" id="ax">0</b></span><span class="ax y">y <b class="num" id="ay">0</b></span><span class="ax z">z <b class="num" id="az">0</b></span></div>
       </div>
-      <div class="well mini3d">
-        <canvas class="view3d" id="driveView" aria-label="3D attitude"></canvas>
+      <div class="plate">
+        <h3>Magnetometer <small>µT</small></h3>
+        <canvas class="chart" id="magChart" height="120"></canvas>
+        <div class="axis-legend"><span class="ax x">x <b class="num" id="mx">0</b></span><span class="ax y">y <b class="num" id="my">0</b></span><span class="ax z">z <b class="num" id="mz">0</b></span></div>
       </div>
     </div>
-  </div>
-</section>
-
-<!-- ============================================================ Motors -->
-<section class="page" id="page-motors" data-title="Motors">
-  <div class="motor-cards" id="motorCards"></div>
-
-  <div class="plate settings">
-    <h3>Driving</h3>
-    <div class="form-grid">
-      <label class="field"><span>Top speed (max duty)</span><input type="number" step="0.05" min="0.05" max="1" data-cfg="ctrl.max"></label>
-      <label class="field"><span>Ramp (duty per second)</span><input type="number" step="0.5" min="0.2" max="50" data-cfg="ctrl.ramp"></label>
-      <label class="field"><span>Turn strength (arcade)</span><input type="number" step="0.05" min="0.1" max="1" data-cfg="ctrl.turn"></label>
-      <label class="field"><span>Failsafe after (ms without commands)</span><input type="number" step="50" min="100" max="5000" data-cfg="ctrl.timeout"></label>
-    </div>
-    <h3>Drivers (BTS7960)</h3>
-    <div class="form-grid">
-      <label class="field"><span>PWM frequency (Hz)</span><input type="number" step="1000" min="1000" max="25000" data-cfg="mot.freq"></label>
-      <label class="field"><span>Deadband</span><input type="number" step="0.01" min="0" max="0.3" data-cfg="mot.deadband"></label>
-      <label class="field"><span>Minimum duty (wheels start turning)</span><input type="number" step="0.01" min="0" max="0.6" data-cfg="mot.min_duty"></label>
-      <label class="field"><span>Current scale (A per ADC volt)</span><input type="number" step="0.1" min="0.1" max="500" data-cfg="mot.apv"></label>
-      <label class="field"><span>Trip above (A, per motor)</span><input type="number" step="0.5" min="0.5" max="60" data-cfg="mot.trip"></label>
-      <label class="field"><span>Fault level (ADC volts)</span><input type="number" step="0.05" min="0.3" max="3.1" data-cfg="mot.fault_v"></label>
-    </div>
-    <p class="sub">The IS line reaches the ESP32 through a 10k / 15k divider, so the ADC sees 0.6 of the BTS7960's sense voltage. Set the scale by driving one motor and comparing with the INA226 reading.</p>
-  </div>
-</section>
-
-<!-- ============================================================ Sensors -->
-<section class="page" id="page-sensors" data-title="Sensors">
-  <div class="sensor-grid">
-    <div class="well big3d">
-      <canvas class="view3d" id="imuView" aria-label="3D attitude of the rover"></canvas>
-      <div class="view-tools">
-        <button type="button" class="ghost" id="tareBtn">Zero heading</button>
-        <button type="button" class="ghost" id="untareBtn">Absolute</button>
-      </div>
-      <p class="well-note" id="imuNote" hidden>No IMU found. The BNO055 should answer at 0x28 or 0x29.</p>
-    </div>
-    <div class="plate">
-      <h3>Orientation</h3>
-      <div class="readouts three">
-        <div><span class="lbl">Heading</span><span class="num xl" id="sHead">--</span></div>
-        <div><span class="lbl">Roll</span><span class="num xl" id="sRoll">--</span></div>
-        <div><span class="lbl">Pitch</span><span class="num xl" id="sPitch">--</span></div>
-      </div>
-      <h3>Calibration</h3>
-      <div class="cal" id="calRow">
-        <div class="cal-item" data-c="0"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>System</span></div>
-        <div class="cal-item" data-c="1"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Gyro</span></div>
-        <div class="cal-item" data-c="2"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Accel</span></div>
-        <div class="cal-item" data-c="3"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Mag</span></div>
-      </div>
-      <p class="sub" id="calHint">Keep still for the gyro, tilt to a few angles for the accelerometer, draw figure-eights for the magnetometer.</p>
-      <div class="btn-row">
-        <button type="button" id="calSave">Save calibration</button>
-        <button type="button" class="ghost" id="calClear">Forget saved</button>
-        <button type="button" class="ghost" id="imuReset">Restart IMU</button>
-      </div>
-      <dl class="facts tight">
-        <dt>Saved calibration</dt><dd id="sCalStored">--</dd>
-        <dt>Address / rate</dt><dd class="num" id="sImuAddr">--</dd>
-        <dt>Temperature</dt><dd class="num" id="sImuT">--</dd>
-      </dl>
-    </div>
-  </div>
-
-  <div class="chart-row">
-    <div class="plate">
-      <h3>Gyro <small>deg/s</small></h3>
-      <canvas class="chart" id="gyroChart" height="120"></canvas>
-      <div class="axis-legend"><span class="ax x">x <b class="num" id="gx">0</b></span><span class="ax y">y <b class="num" id="gy">0</b></span><span class="ax z">z <b class="num" id="gz">0</b></span></div>
-    </div>
-    <div class="plate">
-      <h3>Linear acceleration <small>m/s², gravity removed</small></h3>
-      <canvas class="chart" id="accChart" height="120"></canvas>
-      <div class="axis-legend"><span class="ax x">x <b class="num" id="ax">0</b></span><span class="ax y">y <b class="num" id="ay">0</b></span><span class="ax z">z <b class="num" id="az">0</b></span></div>
-    </div>
-    <div class="plate">
-      <h3>Magnetometer <small>µT</small></h3>
-      <canvas class="chart" id="magChart" height="120"></canvas>
-      <div class="axis-legend"><span class="ax x">x <b class="num" id="mx">0</b></span><span class="ax y">y <b class="num" id="my">0</b></span><span class="ax z">z <b class="num" id="mz">0</b></span></div>
-    </div>
-  </div>
-
-  <div class="two-col">
-    <div class="plate">
-      <h3>Battery and power</h3>
-      <div class="readouts">
-        <div><span class="num xl" id="pV">--</span><span class="unit">V</span></div>
-        <div><span class="num xl" id="pA">--</span><span class="unit">A</span></div>
-        <div><span class="num xl" id="pW">--</span><span class="unit">W</span></div>
-      </div>
+    <div class="plate chart-wide">
+      <h3>Battery current and voltage</h3>
       <canvas class="chart" id="pwrChart" height="110"></canvas>
       <dl class="facts tight">
         <dt>Charge</dt><dd class="num" id="pPct">--</dd>
         <dt>Used since start</dt><dd class="num" id="pUsed">--</dd>
-        <dt>INA226</dt><dd class="num" id="pAddr">--</dd>
       </dl>
     </div>
-    <div class="plate settings">
-      <h3>Sensor settings</h3>
-      <div class="form-grid">
-        <label class="field check"><input type="checkbox" data-cfg="imu.en"><span>Use the IMU</span></label>
-        <label class="field"><span>IMU rotation (about Z, seen from above)</span>
-          <select data-cfg="imu.rot" data-type="int">
-            <option value="0">0°</option><option value="90">90° left</option><option value="180">180°</option><option value="270">90° right</option>
-          </select></label>
-        <label class="field"><span>IMU facing</span>
-          <select data-cfg="imu.z" data-type="int">
-            <option value="1">+Z, chip facing up</option><option value="-1">−Z, mounted upside down</option>
-          </select></label>
-        <label class="field check"><input type="checkbox" data-cfg="pwr.en"><span>Use the INA226</span></label>
-        <label class="field"><span>INA226 address</span><input type="number" min="64" max="79" data-cfg="pwr.addr" data-type="int"></label>
-        <label class="field"><span>Shunt resistance (ohm)</span><input type="number" step="0.0005" min="0.0001" max="10" data-cfg="pwr.shunt"></label>
-        <label class="field"><span>Battery empty (V)</span><input type="number" step="0.1" data-cfg="pwr.vmin"></label>
-        <label class="field"><span>Battery full (V)</span><input type="number" step="0.1" data-cfg="pwr.vmax"></label>
-      </div>
-      <p class="sub">Stock INA226 modules carry a 0.1 ohm shunt, which reads up to about 0.8 A. For motor currents fit a smaller shunt and enter its value here.</p>
-    </div>
-  </div>
-</section>
-
-<!-- ============================================================ Ports -->
-<section class="page" id="page-ports" data-title="Ports and control">
-  <div class="plate">
-    <h3>Who may drive</h3>
-    <p class="sub">Commands to move the rover are taken only from this source. Stop and disarm are always accepted from everywhere.</p>
-    <div class="seg wide" data-cfg="ctrl.src" role="radiogroup" aria-label="Who may drive">
-      <button type="button" data-v="any">Anyone</button>
-      <button type="button" data-v="web">This web page</button>
-      <button type="button" data-v="usb">USB serial</button>
-      <button type="button" data-v="uart">UART (J6)</button>
-      <button type="button" data-v="can">CAN (J6)</button>
-      <button type="button" data-v="i2c">I2C (J6)</button>
-    </div>
-  </div>
-
-  <div class="two-col">
-    <div class="plate">
-      <h3>Expansion port J6</h3>
-      <div class="seg" data-cfg="port.mode" role="radiogroup" aria-label="Expansion port mode">
-        <button type="button" data-v="off">Off</button>
-        <button type="button" data-v="uart">UART</button>
-        <button type="button" data-v="can">CAN</button>
-        <button type="button" data-v="i2c">I2C</button>
-      </div>
-
-      <div class="header-pins" id="j6" aria-label="J6 pinout">
-        <div class="pin"><b>1</b><span>5V</span></div>
-        <div class="pin"><b>2</b><span>3V3</span></div>
-        <div class="pin"><b>3</b><span>GND</span></div>
-        <div class="pin"><b>4</b><span>SDA</span><small>sensor bus</small></div>
-        <div class="pin"><b>5</b><span>SCL</span><small>sensor bus</small></div>
-        <div class="pin live"><b>6</b><span id="j6a">--</span><small>GPIO17</small></div>
-        <div class="pin live"><b>7</b><span id="j6b">--</span><small>GPIO18</small></div>
-        <div class="pin io"><b>8</b><span id="j6c">--</span><small>GPIO35</small></div>
-      </div>
-
-      <div class="mode-opts" data-show="uart">
-        <label class="field"><span>Baud rate</span>
-          <select data-cfg="port.baud" data-type="int">
-            <option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option>
-            <option>230400</option><option>460800</option><option>921600</option><option>1000000</option>
-          </select></label>
-        <p class="sub">Send the same JSON lines or text commands as USB serial. Type <code>help</code> for the list. The mode can be switched from here, e.g. <code>port can 500</code>.</p>
-      </div>
-      <div class="mode-opts" data-show="can">
-        <div class="form-grid">
-          <label class="field"><span>Bit rate (kbit/s)</span>
-            <select data-cfg="port.can_kbps" data-type="int">
-              <option>25</option><option>50</option><option>100</option><option>125</option><option>250</option><option>500</option><option>800</option><option>1000</option>
-            </select></label>
-          <label class="field"><span>Command base ID (hex)</span><input type="text" data-cfg="port.can_cmd" data-type="hex" spellcheck="false"></label>
-          <label class="field"><span>Telemetry base ID (hex)</span><input type="text" data-cfg="port.can_tel" data-type="hex" spellcheck="false"></label>
-          <label class="field"><span>Telemetry rate (Hz, 0 = off)</span><input type="number" min="0" max="50" data-cfg="port.tel_hz" data-type="int"></label>
-        </div>
-        <p class="sub">Needs a 3.3 V CAN transceiver (for example SN65HVD230) on pins 6 and 7.</p>
-      </div>
-      <div class="mode-opts" data-show="i2c">
-        <label class="field"><span>Our I2C address (hex)</span><input type="text" data-cfg="port.i2c_addr" data-type="hex" spellcheck="false"></label>
-        <p class="sub">Pin 6 is SDA, pin 7 is SCL. This is a second bus where another controller drives Tink, separate from the sensor bus on pins 4 and 5.</p>
-      </div>
-
-      <dl class="facts tight">
-        <dt>State</dt><dd id="portState">--</dd>
-        <dt>Received / sent / errors</dt><dd class="num" id="portCounts">--</dd>
-      </dl>
-
-      <h3>Spare pin GPIO35</h3>
-      <div class="row">
-        <div class="seg" data-cfg="io35" role="radiogroup" aria-label="GPIO35 mode">
-          <button type="button" data-v="off">Off</button>
-          <button type="button" data-v="in">Input</button>
-          <button type="button" data-v="out">Output</button>
-        </div>
-        <button type="button" class="io-toggle" id="ioToggle" disabled>Level <b class="num" id="ioVal">-</b></button>
-      </div>
-    </div>
-
-    <div class="plate">
-      <h3>CAN monitor</h3>
-      <div class="well log can-log" id="canLog"><p class="empty">Frames appear here when the port is in CAN mode.</p></div>
-      <form class="can-send" id="canForm">
-        <label class="field"><span>ID (hex)</span><input type="text" id="canId" value="123" spellcheck="false"></label>
-        <label class="field grow"><span>Data (hex bytes)</span><input type="text" id="canData" value="01 02 03" spellcheck="false"></label>
-        <button type="submit">Send frame</button>
-      </form>
-
-      <h3>Sensor bus scan</h3>
-      <div class="row">
-        <button type="button" id="i2cScan">Scan I2C bus</button>
-        <span class="sub" id="i2cResult">SDA GPIO14, SCL GPIO16</span>
-      </div>
-      <ul class="chips" id="i2cList"></ul>
-
-      <details class="proto">
-        <summary>Binary commands for CAN and I2C</summary>
-        <p>Values are little-endian int16, −1000…1000 = −100…100 %.</p>
-        <table>
-          <tr><th>CAN ID</th><th>I2C register</th><th>Payload</th></tr>
-          <tr><td>base + 1</td><td>0x01</td><td>drive: throttle, turn</td></tr>
-          <tr><td>base + 2</td><td>0x02</td><td>tank: left, right</td></tr>
-          <tr><td>base + 3</td><td>0x03</td><td>raw: M1, M2, M3, M4</td></tr>
-          <tr><td>base + 4</td><td>0x04</td><td>1 byte: 0 stop, 1 arm, 2 disarm, 3 emergency stop</td></tr>
-        </table>
-        <p>Telemetry (CAN, telemetry base + 0…3): status and battery, motor currents, duties, attitude. An I2C read returns a 20-byte status block. The README has the byte layout.</p>
-      </details>
-    </div>
-  </div>
+  </details>
 </section>
 
 <!-- ============================================================ Lights -->
 <section class="page" id="page-lights" data-title="Lights">
   <div class="plate">
-    <h3>NeoPixel strips on J8</h3>
     <div class="strip-preview" aria-hidden="true">
       <div class="led-row" id="ledRow0"></div>
       <div class="led-row" id="ledRow1"></div>
     </div>
-    <div class="seg wide" data-cfg="led.fx" role="radiogroup" aria-label="Effect">
-      <button type="button" data-v="status">Status</button>
-      <button type="button" data-v="eyes">Eyes</button>
-      <button type="button" data-v="drive">Drive lights</button>
-      <button type="button" data-v="solid">Solid</button>
-      <button type="button" data-v="rainbow">Rainbow</button>
-      <button type="button" data-v="scanner">Scanner</button>
-      <button type="button" data-v="off">Off</button>
+    <h3>Effect</h3>
+    <div class="fx-grid" data-cfg="led.fx" role="radiogroup" aria-label="Effect">
+      <button type="button" data-v="status"><b>Status</b><span>shows what the rover is doing</span></button>
+      <button type="button" data-v="eyes"><b>Eyes</b><span>headlights that look around</span></button>
+      <button type="button" data-v="drive"><b>Drive lights</b><span>head, brake, indicators</span></button>
+      <button type="button" data-v="solid"><b>Solid</b><span>one colour</span></button>
+      <button type="button" data-v="rainbow"><b>Rainbow</b><span>slow colour cycle</span></button>
+      <button type="button" data-v="scanner"><b>Scanner</b><span>sweeping light</span></button>
+      <button type="button" data-v="custom"><b>Custom</b><span>your lights script</span></button>
+      <button type="button" data-v="off"><b>Off</b><span>dark</span></button>
     </div>
     <p class="sub" id="fxHint"></p>
-    <div class="form-grid">
-      <label class="field"><span>Colour</span><input type="color" data-cfg="led.color"></label>
+    <div class="form-grid light-basic">
+      <label class="field" id="colorField"><span>Colour</span><input type="color" data-cfg="led.color"></label>
       <label class="field"><span>Brightness <output class="num" id="brOut"></output></span><input type="range" min="0" max="255" data-cfg="led.br" data-type="int"></label>
-      <label class="field"><span>LEDs on strip 1 (GPIO36, front)</span><input type="number" min="0" max="300" data-cfg="led.n.0" data-type="int"></label>
-      <label class="field"><span>LEDs on strip 2 (GPIO37, rear)</span><input type="number" min="0" max="300" data-cfg="led.n.1" data-type="int"></label>
-    </div>
-    <div class="form-grid" id="eyeOpts">
-      <label class="field check"><input type="checkbox" data-cfg="led.eyeRev"><span>Eyes: chain starts at the right eye</span></label>
-      <label class="field check"><input type="checkbox" data-cfg="led.eyeMirror"><span>Eyes: second eye wired the other way</span></label>
     </div>
   </div>
+
+  <div class="plate" id="customLights" hidden>
+    <div class="row spread">
+      <h3>Custom controls</h3>
+      <a class="btn ghost" href="#code" data-tab="lights">Edit the lights script</a>
+    </div>
+    <p class="sub" id="customLightsNote"></p>
+    <div class="ui-grid" id="lightUi"></div>
+  </div>
+
+  <details class="more plate-like">
+    <summary>Strip setup</summary>
+    <div class="plate">
+      <div class="form-grid">
+        <label class="field"><span>LEDs on strip 1 (GPIO36, front)</span><input type="number" min="0" max="300" data-cfg="led.n.0" data-type="int"></label>
+        <label class="field"><span>LEDs on strip 2 (GPIO37, rear)</span><input type="number" min="0" max="300" data-cfg="led.n.1" data-type="int"></label>
+      </div>
+      <div class="form-grid" id="eyeOpts">
+        <label class="field check"><input type="checkbox" data-cfg="led.eyeRev"><span>Eyes: the chain starts at the right eye</span></label>
+        <label class="field check"><input type="checkbox" data-cfg="led.eyeMirror"><span>Eyes: the second eye is wired the other way</span></label>
+      </div>
+    </div>
+  </details>
 </section>
 
-<!-- ============================================================ Network -->
-<section class="page" id="page-network" data-title="Network">
-  <div class="two-col">
-    <div class="plate">
-      <h3>Connection</h3>
-      <dl class="facts">
-        <dt>Status</dt><dd id="nState">--</dd>
-        <dt>Network</dt><dd id="nSsid">--</dd>
-        <dt>Address</dt><dd class="num" id="nIp">--</dd>
-        <dt>Signal</dt><dd id="nRssi">--</dd>
-        <dt>Hotspot</dt><dd id="nAp">--</dd>
-        <dt>Name on the network</dt><dd class="num" id="nHost">--</dd>
-      </dl>
-      <h3>Saved networks</h3>
-      <p class="sub">Tink joins the strongest saved network it can see. If none answers, it hosts its own network instead.</p>
-      <ul class="net-list" id="savedNets"></ul>
+<!-- ============================================================ Code -->
+<section class="page" id="page-code" data-title="Code">
+  <div class="code-head">
+    <div class="seg" id="codeTab" role="tablist" aria-label="Script">
+      <button type="button" data-v="lights" aria-pressed="true">Lights script</button>
+      <button type="button" data-v="sensors" aria-pressed="false">Sensors script</button>
     </div>
-    <div class="plate">
-      <div class="row spread">
-        <h3>Networks nearby</h3>
-        <button type="button" id="scanBtn">Scan</button>
-      </div>
-      <ul class="net-list" id="scanList"><li class="empty">Scan to see networks in range.</li></ul>
-      <form class="join" id="joinForm" hidden>
-        <label class="field"><span>Network</span><input type="text" id="joinSsid" spellcheck="false" autocomplete="off"></label>
-        <label class="field"><span>Password</span><input type="password" id="joinPass" autocomplete="off"></label>
-        <div class="btn-row">
-          <button type="submit">Join network</button>
-          <button type="button" class="ghost" id="joinCancel">Cancel</button>
+    <span class="pill" id="codeState">--</span>
+    <span class="sub code-what" id="codeWhat"></span>
+  </div>
+
+  <div class="plate code-plate">
+    <div class="code-tools">
+      <button type="button" class="primary" id="codeSave">Save and run</button>
+      <button type="button" class="ghost" id="codeRun">Run</button>
+      <button type="button" class="ghost" id="codeStop">Stop</button>
+      <button type="button" class="ghost" id="codeRevert" title="Load the copy saved on the rover">Revert</button>
+      <label class="field inline"><select id="codeExample" aria-label="Load an example"><option value="">Load an example...</option></select></label>
+      <span class="sub code-dirty" id="codeDirty"></span>
+    </div>
+    <div class="code-err" id="codeErr" hidden><span id="codeErrText"></span> <button type="button" class="ghost small" id="codeErrGo">Show line</button></div>
+    <div class="editor">
+      <pre class="gutter" id="codeGutter" aria-hidden="true">1</pre>
+      <textarea id="codeText" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Lua code"></textarea>
+    </div>
+    <p class="sub">Lua 5.4. Tab indents. <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>S</kbd> saves and runs. A script that errors or takes too long is stopped on its own; driving is never affected.</p>
+  </div>
+
+  <details class="more plate-like" id="apiLights">
+    <summary>Lights script reference</summary>
+    <div class="plate api">
+      <p>Runs about 40 times a second while the light effect is <b>Custom</b>. Each frame starts dark; draw it in <code>frame</code>.</p>
+      <table>
+        <tr><td><code>function frame(t, rover)</code></td><td>Called every frame. <code>t</code> is seconds since start.</td></tr>
+        <tr><td><code>led.count(strip)</code></td><td>Pixels on strip 1 (front, GPIO36) or 2 (rear, GPIO37).</td></tr>
+        <tr><td><code>led.set(strip, i, r, g, b)</code></td><td>One pixel, <code>i</code> from 1. Colours 0–255; brightness is applied for you.</td></tr>
+        <tr><td><code>led.fill(strip, r, g, b)</code> · <code>led.clear([strip])</code></td><td>Whole strip.</td></tr>
+        <tr><td><code>led.hsv(h, s, v)</code> → r, g, b</td><td>Hue 0–1 (wraps), saturation and value 0–1. <code>led.set(1, i, led.hsv(0.3, 1, 1))</code></td></tr>
+        <tr><td><code>led.hex("#ff8800")</code> → r, g, b</td><td></td></tr>
+        <tr><td><code>ui.slider(id, label, min, max, default [, step])</code></td><td rowspan="4">Declare once at the top of the script. Each one becomes a control on the Lights page.</td></tr>
+        <tr><td><code>ui.color(id, label, "#rrggbb")</code></td></tr>
+        <tr><td><code>ui.toggle(id, label, default)</code></td></tr>
+        <tr><td><code>ui.button(id, label)</code></td></tr>
+        <tr><td><code>ui.get(id)</code></td><td>Slider: number. Toggle: true/false. Colour: r, g, b.</td></tr>
+        <tr><td><code>ui.pressed(id)</code></td><td>true once after each press of a button.</td></tr>
+      </table>
+    </div>
+  </details>
+  <details class="more plate-like" id="apiSensors">
+    <summary>Sensors script reference</summary>
+    <div class="plate api">
+      <p>Runs next to the built-in IMU and battery monitor. Your values appear as tiles on the Status page, in telemetry and in the lights script as <code>rover.s.id</code>.</p>
+      <table>
+        <tr><td><code>sensor.add(id, label, unit [, {min=, max=, warn_below=, warn_above=, decimals=}])</code></td><td>Declare a value (at the top of the script, up to 16).</td></tr>
+        <tr><td><code>sensor.set(id, value)</code> · <code>sensor.get(id)</code></td><td>Publish / read a value. <code>nil</code> shows as --.</td></tr>
+        <tr><td><code>function setup()</code></td><td>Called once after loading (wake up your sensor here).</td></tr>
+        <tr><td><code>function read()</code> · <code>interval = 100</code></td><td>Called every <code>interval</code> ms (10–60000, default 100).</td></tr>
+        <tr><td><code>i2c.read(addr, reg, n)</code> → n bytes</td><td>Sensor bus (J6 pins 4 and 5, shared with the IMU). <code>nil</code> if nothing answered. <code>reg = nil</code> reads without a register.</td></tr>
+        <tr><td><code>i2c.write(addr, reg, byte, ...)</code> → ok</td><td></td></tr>
+        <tr><td><code>i2c.probe(addr)</code> → ok</td><td>Is something at this address?</td></tr>
+        <tr><td><code>gpio.mode(pin, "in"|"in_pullup"|"in_pulldown"|"out")</code> · <code>gpio.read(pin)</code> · <code>gpio.write(pin, v)</code></td><td>Pin 35 when Setup › Ports › GPIO35 is off; 17 and 18 when the J6 port is off.</td></tr>
+      </table>
+    </div>
+  </details>
+  <details class="more plate-like">
+    <summary>Shared by both scripts</summary>
+    <div class="plate api">
+      <table>
+        <tr><td><code>rover.armed</code> · <code>estop</code> · <code>failsafe</code> · <code>online</code> · <code>hotspot</code></td><td>true / false</td></tr>
+        <tr><td><code>rover.left</code> · <code>right</code> · <code>throttle</code> · <code>turn</code></td><td>Applied duty, −1…1 (turn &gt; 0 = turning right).</td></tr>
+        <tr><td><code>rover.battery</code> · <code>volts</code> · <code>amps</code></td><td>%, V, A (nil without the INA226).</td></tr>
+        <tr><td><code>rover.heading</code> · <code>roll</code> · <code>pitch</code></td><td>Degrees (nil without the IMU).</td></tr>
+        <tr><td><code>rover.s.id</code></td><td>Values from the sensors script.</td></tr>
+        <tr><td><code>rover.stop()</code> · <code>rover.estop("why")</code></td><td>Scripts can stop the rover, never drive it.</td></tr>
+        <tr><td><code>millis()</code> · <code>print(...)</code></td><td>Milliseconds since start. print goes to the console (Setup › System), at most 5 lines a second.</td></tr>
+      </table>
+    </div>
+  </details>
+</section>
+
+<!-- ============================================================ Setup -->
+<section class="page" id="page-setup" data-title="Setup">
+  <div class="setup-head">
+    <p class="sub">Everything here is saved on the rover as soon as you change it.</p>
+    <label class="switch"><input type="checkbox" id="advToggle"><span>Show advanced settings</span></label>
+  </div>
+
+  <!-- Motors -->
+  <details class="sect" id="sect-motors" open>
+    <summary><svg><use href="#i-motors"/></svg><b>Motors and wheels</b><span class="sect-sum" id="sumMotors"></span></summary>
+    <div class="sect-body">
+      <p class="sub">Pick which wheel each motor turns. Picking a wheel that another motor has swaps the two. Arm first to use the test slider.</p>
+      <div class="motor-cards" id="motorCards"></div>
+      <div class="plate settings">
+        <h3>Driving</h3>
+        <div class="form-grid">
+          <label class="field"><span>Top speed (0.05–1)</span><input type="number" step="0.05" min="0.05" max="1" data-cfg="ctrl.max"></label>
+          <label class="field"><span>Acceleration (full speed in 1/x s)</span><input type="number" step="0.5" min="0.2" max="50" data-cfg="ctrl.ramp"></label>
+          <label class="field"><span>Turn strength</span><input type="number" step="0.05" min="0.1" max="1" data-cfg="ctrl.turn"></label>
+          <label class="field adv"><span>Stop when no commands for (ms)</span><input type="number" step="50" min="100" max="5000" data-cfg="ctrl.timeout"></label>
         </div>
-        <p class="sub warn">Tink leaves its current network to join. Find it again at <b class="num" id="joinHost">tink.local</b>, or read the new address on USB serial.</p>
-      </form>
-      <button type="button" class="ghost" id="joinOther">Join a hidden network</button>
-    </div>
-  </div>
-  <div class="plate settings">
-    <h3>Hotspot and name</h3>
-    <div class="form-grid">
-      <label class="field"><span>Hotspot name</span><input type="text" maxlength="32" data-cfg="wifi.ap_ssid"></label>
-      <label class="field"><span>Hotspot password (8+ characters, empty = open)</span><input type="password" maxlength="63" data-cfg="wifi.ap_pass" data-writeonly placeholder="unchanged"></label>
-      <label class="field"><span>Device name (name.local)</span><input type="text" maxlength="24" data-cfg="name"></label>
-      <label class="field"><span>Give up on a network after (s)</span><input type="number" min="4" max="60" data-cfg="wifi.timeout" data-type="int"></label>
-    </div>
-    <div class="btn-row"><button type="button" id="apNow">Start hotspot now</button></div>
-    <p class="sub">You can also start the hotspot from the board: tap RESET, then press BOOT within 2 seconds, or hold BOOT for 3 seconds at any time. A short press of BOOT is an emergency stop.</p>
-  </div>
-</section>
-
-<!-- ============================================================ System -->
-<section class="page" id="page-system" data-title="System">
-  <div class="two-col">
-    <div class="plate">
-      <h3>Board</h3>
-      <dl class="facts">
-        <dt>Firmware</dt><dd class="num" id="yFw">--</dd>
-        <dt>Board</dt><dd id="yBoard">--</dd>
-        <dt>Chip</dt><dd id="yChip">--</dd>
-        <dt>MAC address</dt><dd class="num" id="yMac">--</dd>
-        <dt>Flash</dt><dd class="num" id="yFlash">--</dd>
-        <dt>Built</dt><dd class="num" id="yBuilt">--</dd>
-        <dt>Up for</dt><dd class="num" id="yUp">--</dd>
-        <dt>Motor control</dt><dd class="num" id="yCtl">--</dd>
-        <dt>Main loop</dt><dd class="num" id="yHz">--</dd>
-        <dt>Free memory</dt><dd class="num" id="yHeap">--</dd>
-        <dt>Chip temperature</dt><dd class="num" id="yTemp">--</dd>
-      </dl>
-      <div class="btn-row">
-        <button type="button" id="rebootBtn">Restart</button>
-        <button type="button" class="danger-ghost" id="factoryBtn">Erase settings</button>
+        <div class="adv">
+          <h3>Motor drivers (BTS7960)</h3>
+          <div class="form-grid">
+            <label class="field"><span>PWM frequency (Hz)</span><input type="number" step="1000" min="1000" max="25000" data-cfg="mot.freq"></label>
+            <label class="field"><span>Deadband</span><input type="number" step="0.01" min="0" max="0.3" data-cfg="mot.deadband"></label>
+            <label class="field"><span>Minimum duty (wheels start turning)</span><input type="number" step="0.01" min="0" max="0.6" data-cfg="mot.min_duty"></label>
+            <label class="field"><span>Current scale (A per ADC volt)</span><input type="number" step="0.1" min="0.1" max="500" data-cfg="mot.apv"></label>
+            <label class="field"><span>Trip above (A, per motor)</span><input type="number" step="0.5" min="0.5" max="60" data-cfg="mot.trip"></label>
+            <label class="field"><span>Fault level (ADC volts)</span><input type="number" step="0.05" min="0.3" max="3.1" data-cfg="mot.fault_v"></label>
+          </div>
+          <p class="sub">The IS line reaches the ESP32 through a 10k / 15k divider, so the ADC sees 0.6 of the BTS7960's sense voltage. Set the scale by driving one motor and comparing with the INA226 reading.</p>
+        </div>
       </div>
     </div>
-    <div class="plate console-plate">
-      <h3>Console</h3>
-      <div class="well log" id="console" aria-live="polite"></div>
-      <form class="cli" id="cliForm">
-        <input type="text" id="cliIn" placeholder="Type a command, e.g. status or help" spellcheck="false" autocomplete="off">
-        <button type="submit">Run</button>
-      </form>
+  </details>
+
+  <!-- Sensors -->
+  <details class="sect" id="sect-sensors">
+    <summary><svg><use href="#i-sensors"/></svg><b>Sensors</b><span class="sect-sum" id="sumSensors"></span></summary>
+    <div class="sect-body two-col">
+      <div class="plate">
+        <h3>IMU (BNO055)</h3>
+        <div class="readouts three">
+          <div><span class="lbl">Heading</span><span class="num xl" id="sHead">--</span></div>
+          <div><span class="lbl">Roll</span><span class="num xl" id="sRoll">--</span></div>
+          <div><span class="lbl">Pitch</span><span class="num xl" id="sPitch">--</span></div>
+        </div>
+        <h3>Calibration</h3>
+        <div class="cal" id="calRow">
+          <div class="cal-item" data-c="0"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>System</span></div>
+          <div class="cal-item" data-c="1"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Gyro</span></div>
+          <div class="cal-item" data-c="2"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Accel</span></div>
+          <div class="cal-item" data-c="3"><svg viewBox="0 0 36 36"><circle class="cal-bg" cx="18" cy="18" r="14"/><circle class="cal-fg" cx="18" cy="18" r="14"/></svg><span>Mag</span></div>
+        </div>
+        <p class="sub" id="calHint">Keep still for the gyro, tilt to a few angles for the accelerometer, draw figure-eights for the magnetometer.</p>
+        <div class="btn-row">
+          <button type="button" id="calSave">Save calibration</button>
+          <button type="button" class="ghost" id="calClear">Forget saved</button>
+          <button type="button" class="ghost" id="imuReset">Restart IMU</button>
+        </div>
+        <dl class="facts tight">
+          <dt>Saved calibration</dt><dd id="sCalStored">--</dd>
+          <dt>Address / rate</dt><dd class="num" id="sImuAddr">--</dd>
+          <dt>Temperature</dt><dd class="num" id="sImuT">--</dd>
+        </dl>
+        <div class="form-grid sp-top">
+          <label class="field check"><input type="checkbox" data-cfg="imu.en"><span>Use the IMU</span></label>
+          <label class="field"><span>Mounting (turned, seen from above)</span>
+            <select data-cfg="imu.rot" data-type="int">
+              <option value="0">0°</option><option value="90">90° left</option><option value="180">180°</option><option value="270">90° right</option>
+            </select></label>
+          <label class="field"><span>Chip facing</span>
+            <select data-cfg="imu.z" data-type="int">
+              <option value="1">Up</option><option value="-1">Down (upside down)</option>
+            </select></label>
+        </div>
+      </div>
+      <div class="plate">
+        <h3>Battery monitor (INA226)</h3>
+        <div class="readouts">
+          <div><span class="num xl" id="pV">--</span><span class="unit">V</span></div>
+          <div><span class="num xl" id="pA">--</span><span class="unit">A</span></div>
+          <div><span class="num xl" id="pW">--</span><span class="unit">W</span></div>
+        </div>
+        <dl class="facts tight"><dt>INA226</dt><dd class="num" id="pAddr">--</dd></dl>
+        <div class="form-grid sp-top">
+          <label class="field check"><input type="checkbox" data-cfg="pwr.en"><span>Use the INA226</span></label>
+          <label class="field"><span>Battery empty (V)</span><input type="number" step="0.1" data-cfg="pwr.vmin"></label>
+          <label class="field"><span>Battery full (V)</span><input type="number" step="0.1" data-cfg="pwr.vmax"></label>
+          <label class="field adv"><span>INA226 address</span><input type="number" min="64" max="79" data-cfg="pwr.addr" data-type="int"></label>
+          <label class="field adv"><span>Shunt resistance (ohm)</span><input type="number" step="0.0005" min="0.0001" max="10" data-cfg="pwr.shunt"></label>
+        </div>
+        <p class="sub adv">Stock INA226 modules carry a 0.1 ohm shunt, which reads up to about 0.8 A. For motor currents fit a smaller shunt and enter its value here.</p>
+        <h3>Sensor bus</h3>
+        <div class="row">
+          <button type="button" id="i2cScan">Scan I2C bus</button>
+          <span class="sub" id="i2cResult">SDA GPIO14, SCL GPIO16 (J6 pins 4 and 5)</span>
+        </div>
+        <ul class="chips" id="i2cList"></ul>
+        <p class="sub">New sensor on the bus? Read it with a <a href="#code" data-tab="sensors">sensors script</a>.</p>
+      </div>
     </div>
-  </div>
-  <div class="plate">
-    <h3>Firmware update</h3>
-    <p class="sub">Choose a firmware file built with <span class="num">pio run</span> (<span class="num">.pio/build/glyph/firmware.bin</span>). The motors are disarmed and stay off while it writes, then the rover restarts into the new firmware and this page reconnects. Works over Wi-Fi only.</p>
-    <div class="row ota-row">
-      <input type="file" id="otaFile" accept=".bin,application/octet-stream">
-      <button type="button" class="primary" id="otaBtn" disabled>Update firmware</button>
-      <progress id="otaBar" max="1" value="0" hidden></progress>
-      <span class="num" id="otaMsg"></span>
+  </details>
+
+  <!-- Ports -->
+  <details class="sect" id="sect-ports">
+    <summary><svg><use href="#i-ports"/></svg><b>Ports and control</b><span class="sect-sum" id="sumPorts"></span></summary>
+    <div class="sect-body">
+      <div class="plate">
+        <h3>Who may drive</h3>
+        <p class="sub">Driving commands are taken only from here. Stop and disarm work from everywhere.</p>
+        <div class="seg wide" data-cfg="ctrl.src" role="radiogroup" aria-label="Who may drive">
+          <button type="button" data-v="any">Anyone</button>
+          <button type="button" data-v="web">This web page</button>
+          <button type="button" data-v="usb">USB serial</button>
+          <button type="button" data-v="uart">UART (J6)</button>
+          <button type="button" data-v="can">CAN (J6)</button>
+          <button type="button" data-v="i2c">I2C (J6)</button>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="plate">
+          <h3>Expansion port J6</h3>
+          <div class="seg" data-cfg="port.mode" role="radiogroup" aria-label="Expansion port mode">
+            <button type="button" data-v="off">Off</button>
+            <button type="button" data-v="uart">UART</button>
+            <button type="button" data-v="can">CAN</button>
+            <button type="button" data-v="i2c">I2C</button>
+          </div>
+          <div class="header-pins" id="j6" aria-label="J6 pinout">
+            <div class="pin"><b>1</b><span>5V</span></div>
+            <div class="pin"><b>2</b><span>3V3</span></div>
+            <div class="pin"><b>3</b><span>GND</span></div>
+            <div class="pin"><b>4</b><span>SDA</span><small>sensor bus</small></div>
+            <div class="pin"><b>5</b><span>SCL</span><small>sensor bus</small></div>
+            <div class="pin live"><b>6</b><span id="j6a">--</span><small>GPIO17</small></div>
+            <div class="pin live"><b>7</b><span id="j6b">--</span><small>GPIO18</small></div>
+            <div class="pin io"><b>8</b><span id="j6c">--</span><small>GPIO35</small></div>
+          </div>
+          <div class="mode-opts" data-show="uart">
+            <label class="field"><span>Baud rate</span>
+              <select data-cfg="port.baud" data-type="int">
+                <option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option>
+                <option>230400</option><option>460800</option><option>921600</option><option>1000000</option>
+              </select></label>
+            <p class="sub">Send the same JSON lines or text commands as USB serial. Type <code>help</code> for the list.</p>
+          </div>
+          <div class="mode-opts" data-show="can">
+            <div class="form-grid">
+              <label class="field"><span>Bit rate (kbit/s)</span>
+                <select data-cfg="port.can_kbps" data-type="int">
+                  <option>25</option><option>50</option><option>100</option><option>125</option><option>250</option><option>500</option><option>800</option><option>1000</option>
+                </select></label>
+              <label class="field adv"><span>Command base ID (hex)</span><input type="text" data-cfg="port.can_cmd" data-type="hex" spellcheck="false"></label>
+              <label class="field adv"><span>Telemetry base ID (hex)</span><input type="text" data-cfg="port.can_tel" data-type="hex" spellcheck="false"></label>
+              <label class="field adv"><span>Telemetry rate (Hz, 0 = off)</span><input type="number" min="0" max="50" data-cfg="port.tel_hz" data-type="int"></label>
+            </div>
+            <p class="sub">Needs a 3.3 V CAN transceiver (for example SN65HVD230) on pins 6 and 7.</p>
+          </div>
+          <div class="mode-opts" data-show="i2c">
+            <label class="field"><span>Tink's I2C address (hex)</span><input type="text" data-cfg="port.i2c_addr" data-type="hex" spellcheck="false"></label>
+            <p class="sub">Pin 6 is SDA, pin 7 is SCL: a second bus where another controller drives Tink, separate from the sensor bus on pins 4 and 5.</p>
+          </div>
+          <dl class="facts tight">
+            <dt>State</dt><dd id="portState">--</dd>
+            <dt>Received / sent / errors</dt><dd class="num" id="portCounts">--</dd>
+          </dl>
+          <h3>Spare pin GPIO35</h3>
+          <div class="row">
+            <div class="seg" data-cfg="io35" role="radiogroup" aria-label="GPIO35 mode">
+              <button type="button" data-v="off">Off</button>
+              <button type="button" data-v="in">Input</button>
+              <button type="button" data-v="out">Output</button>
+            </div>
+            <button type="button" class="io-toggle" id="ioToggle" disabled>Level <b class="num" id="ioVal">-</b></button>
+          </div>
+        </div>
+        <div class="plate adv">
+          <h3>CAN monitor</h3>
+          <div class="well log can-log" id="canLog"><p class="empty">Frames appear here when the port is in CAN mode.</p></div>
+          <form class="can-send" id="canForm">
+            <label class="field"><span>ID (hex)</span><input type="text" id="canId" value="123" spellcheck="false"></label>
+            <label class="field grow"><span>Data (hex bytes)</span><input type="text" id="canData" value="01 02 03" spellcheck="false"></label>
+            <button type="submit">Send frame</button>
+          </form>
+          <details class="proto">
+            <summary>Binary commands for CAN and I2C</summary>
+            <p>Values are little-endian int16, −1000…1000 = −100…100 %.</p>
+            <table>
+              <tr><th>CAN ID</th><th>I2C register</th><th>Payload</th></tr>
+              <tr><td>base + 1</td><td>0x01</td><td>drive: throttle, turn</td></tr>
+              <tr><td>base + 2</td><td>0x02</td><td>tank: left, right</td></tr>
+              <tr><td>base + 3</td><td>0x03</td><td>raw: M1, M2, M3, M4</td></tr>
+              <tr><td>base + 4</td><td>0x04</td><td>1 byte: 0 stop, 1 arm, 2 disarm, 3 emergency stop</td></tr>
+            </table>
+            <p>Telemetry (CAN, telemetry base + 0…3): status and battery, motor currents, duties, attitude. An I2C read returns a 20-byte status block. The README has the byte layout.</p>
+          </details>
+        </div>
+      </div>
     </div>
-  </div>
+  </details>
+
+  <!-- Network -->
+  <details class="sect" id="sect-network">
+    <summary><svg><use href="#i-network"/></svg><b>Wi-Fi</b><span class="sect-sum" id="sumNet"></span></summary>
+    <div class="sect-body">
+      <div class="two-col">
+        <div class="plate">
+          <h3>Connection</h3>
+          <dl class="facts">
+            <dt>Status</dt><dd id="nState">--</dd>
+            <dt>Network</dt><dd id="nSsid">--</dd>
+            <dt>Address</dt><dd class="num" id="nIp">--</dd>
+            <dt>Signal</dt><dd id="nRssi">--</dd>
+            <dt>Hotspot</dt><dd id="nAp">--</dd>
+            <dt>Name on the network</dt><dd class="num" id="nHost">--</dd>
+          </dl>
+          <h3>Saved networks</h3>
+          <p class="sub">Tink joins the strongest saved network it can see. If none answers, it hosts its own network.</p>
+          <ul class="net-list" id="savedNets"></ul>
+        </div>
+        <div class="plate">
+          <div class="row spread">
+            <h3>Networks nearby</h3>
+            <button type="button" id="scanBtn">Scan</button>
+          </div>
+          <ul class="net-list" id="scanList"><li class="empty">Scan to see networks in range.</li></ul>
+          <form class="join" id="joinForm" hidden>
+            <label class="field"><span>Network</span><input type="text" id="joinSsid" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>Password</span><input type="password" id="joinPass" autocomplete="off"></label>
+            <div class="btn-row">
+              <button type="submit">Join network</button>
+              <button type="button" class="ghost" id="joinCancel">Cancel</button>
+            </div>
+            <p class="sub warn">Tink leaves its current network to join. Find it again at <b class="num" id="joinHost">tink.local</b>, or read the new address on USB serial.</p>
+          </form>
+          <button type="button" class="ghost" id="joinOther">Join a hidden network</button>
+        </div>
+      </div>
+      <div class="plate settings">
+        <h3>Hotspot and name</h3>
+        <div class="form-grid">
+          <label class="field"><span>Hotspot name</span><input type="text" maxlength="32" data-cfg="wifi.ap_ssid"></label>
+          <label class="field"><span>Hotspot password (8+ characters, empty = open)</span><input type="password" maxlength="63" data-cfg="wifi.ap_pass" data-writeonly placeholder="unchanged"></label>
+          <label class="field"><span>Device name (name.local)</span><input type="text" maxlength="24" data-cfg="name"></label>
+          <label class="field adv"><span>Give up on a network after (s)</span><input type="number" min="4" max="60" data-cfg="wifi.timeout" data-type="int"></label>
+        </div>
+        <div class="btn-row"><button type="button" id="apNow">Start hotspot now</button></div>
+        <p class="sub">From the board: tap RESET, then press BOOT within 2 seconds, or hold BOOT for 3 seconds at any time. A short press of BOOT is an emergency stop.</p>
+      </div>
+    </div>
+  </details>
+
+  <!-- System -->
+  <details class="sect" id="sect-system">
+    <summary><svg><use href="#i-system"/></svg><b>System</b><span class="sect-sum" id="sumSys"></span></summary>
+    <div class="sect-body">
+      <div class="two-col">
+        <div class="plate">
+          <h3>Board</h3>
+          <dl class="facts">
+            <dt>Firmware</dt><dd class="num" id="yFw">--</dd>
+            <dt>Board</dt><dd id="yBoard">--</dd>
+            <dt>Chip</dt><dd id="yChip">--</dd>
+            <dt>Up for</dt><dd class="num" id="yUp">--</dd>
+            <dt>Free memory</dt><dd class="num" id="yHeap">--</dd>
+            <dt class="adv">MAC address</dt><dd class="num adv" id="yMac">--</dd>
+            <dt class="adv">Flash</dt><dd class="num adv" id="yFlash">--</dd>
+            <dt class="adv">Built</dt><dd class="num adv" id="yBuilt">--</dd>
+            <dt class="adv">Motor control</dt><dd class="num adv" id="yCtl">--</dd>
+            <dt class="adv">Main loop</dt><dd class="num adv" id="yHz">--</dd>
+            <dt class="adv">Chip temperature</dt><dd class="num adv" id="yTemp">--</dd>
+          </dl>
+          <div class="btn-row">
+            <button type="button" id="rebootBtn">Restart</button>
+            <button type="button" class="danger-ghost" id="factoryBtn">Erase settings</button>
+          </div>
+        </div>
+        <div class="plate console-plate">
+          <h3>Console</h3>
+          <div class="well log" id="console" aria-live="polite"></div>
+          <form class="cli" id="cliForm">
+            <input type="text" id="cliIn" placeholder="Type a command, e.g. status or help" spellcheck="false" autocomplete="off">
+            <button type="submit">Run</button>
+          </form>
+        </div>
+      </div>
+      <div class="plate">
+        <h3>Firmware update</h3>
+        <p class="sub">Choose a firmware file built with <span class="num">pio run</span> (<span class="num">.pio/build/glyph/firmware.bin</span>). The motors are disarmed while it writes, then the rover restarts and this page reconnects. Works over Wi-Fi only.</p>
+        <div class="row ota-row">
+          <input type="file" id="otaFile" accept=".bin,application/octet-stream">
+          <button type="button" class="primary" id="otaBtn" disabled>Update firmware</button>
+          <progress id="otaBar" max="1" value="0" hidden></progress>
+          <span class="num" id="otaMsg"></span>
+        </div>
+      </div>
+    </div>
+  </details>
 </section>
 
 </main>
@@ -567,34 +700,37 @@
   <div class="plate motor-card">
     <div class="mc-head">
       <h3 class="mc-name">M1</h3>
-      <span class="mc-where">J1, top left</span>
+      <span class="mc-where">J1</span>
       <span class="pill" data-k="st">idle</span>
     </div>
     <p class="mc-explain" data-k="explain"></p>
-    <div class="mc-read">
-      <div><span class="lbl">Duty</span><span class="num xl" data-k="duty">0</span><span class="unit">%</span></div>
-      <div><span class="lbl">Current</span><span class="num xl" data-k="amps">0.00</span><span class="unit">A</span></div>
-      <div><span class="lbl">IS pin</span><span class="num" data-k="isv">0.000</span><span class="unit">V</span></div>
+    <div class="mc-body">
+      <div class="mc-wheel">
+        <span class="lbl">Wheel</span>
+        <div class="wheel-pick" data-k="pos" role="radiogroup" aria-label="Wheel position">
+          <button type="button" data-v="0" title="Front left">FL</button>
+          <button type="button" data-v="1" title="Front right">FR</button>
+          <span class="wp-body" aria-hidden="true"></span>
+          <button type="button" data-v="2" title="Rear left">RL</button>
+          <button type="button" data-v="3" title="Rear right">RR</button>
+        </div>
+      </div>
+      <div class="mc-read">
+        <div><span class="lbl">Duty</span><span class="num xl" data-k="duty">0</span><span class="unit">%</span></div>
+        <div><span class="lbl">Current</span><span class="num xl" data-k="amps">0.00</span><span class="unit">A</span></div>
+        <div class="adv"><span class="lbl">IS pin</span><span class="num" data-k="isv">0.000</span><span class="unit">V</span></div>
+      </div>
     </div>
-    <canvas class="spark" data-k="spark" height="46"></canvas>
+    <p class="mc-pos-note" data-k="posNote"></p>
+    <canvas class="spark adv" data-k="spark" height="46"></canvas>
     <label class="field test">
-      <span>Test drive <output class="num" data-k="testOut">0%</output></span>
+      <span>Test drive (springs back) <output class="num" data-k="testOut">0%</output></span>
       <input type="range" min="-100" max="100" step="1" value="0" data-k="test" aria-label="Test duty, springs back to zero">
     </label>
-    <div class="mc-pos">
-      <span class="lbl">Wheel</span>
-      <div class="seg small pos-grid" data-k="pos" role="radiogroup" aria-label="Wheel position">
-        <button type="button" data-v="0">Front left</button>
-        <button type="button" data-v="1">Front right</button>
-        <button type="button" data-v="2">Rear left</button>
-        <button type="button" data-v="3">Rear right</button>
-      </div>
-      <p class="mc-pos-note" data-k="posNote"></p>
-    </div>
     <div class="mc-opts">
       <label class="check"><input type="checkbox" data-k="en"><span>Enabled</span></label>
       <label class="check"><input type="checkbox" data-k="inv"><span>Reverse direction</span></label>
-      <button type="button" class="ghost" data-k="probe">Probe</button>
+      <button type="button" class="ghost" data-k="probe" title="Pulse the motor briefly and check it draws current">Check wiring</button>
     </div>
   </div>
 </template>
