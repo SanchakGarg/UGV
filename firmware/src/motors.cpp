@@ -23,6 +23,11 @@ static uint32_t lastCmdMs = 0, lastUs = 0, lastSenseUs = 0;
 static bool isArmed = false, isEstop = false, inFailsafe = false;
 static String estopWhy;
 
+#ifdef TINK_PROXIMESH_MESH
+static volatile bool meshHold = false, meshTimed = false;
+static volatile uint32_t meshUntil = 0;
+#endif
+
 // The control step runs in its own task (see task()); everything else calls in from the main loop.
 // One recursive mutex guards the state above, so public functions can call each other.
 static SemaphoreHandle_t lock;
@@ -223,6 +228,12 @@ bool probeStart(int m, String& why) {
     why = "Clear the emergency stop first (arm)";
     return false;
   }
+#ifdef TINK_PROXIMESH_MESH
+  if (meshHold) {
+    why = "Held by the mesh";
+    return false;
+  }
+#endif
   if (probeM >= 0) {
     why = "A probe is already running";
     return false;
@@ -309,12 +320,23 @@ static void step() {
   float dt = (nowUs - lastUs) / 1e6f;
   lastUs = nowUs;
   if (dt > 0.05f) dt = 0.05f;
+#ifdef TINK_PROXIMESH_MESH
+  const bool meshHeld = meshHold || (meshTimed && (int32_t)(nowMs - meshUntil) >= 0);
+#endif
 
   if (nowUs - lastSenseUs >= SENSE_PERIOD_US) {
     lastSenseUs = nowUs;
     sense(nowMs);
   }
 
+#ifdef TINK_PROXIMESH_MESH
+  if (meshHeld && probeM >= 0) {  // a hold ends a running probe
+    out(probeM, 0);
+    duty[probeM] = 0;
+    if (!probeWasArmed) writeEn(false);
+    probeM = -1;
+  }
+#endif
   if (probeM >= 0) {
     for (int i = 0; i < 4; i++)
       if (i != probeM) out(i, 0);
@@ -327,6 +349,10 @@ static void step() {
   inFailsafe = isArmed && (nowMs - lastCmdMs > cfg.cmdTimeoutMs);
   if (inFailsafe)
     for (int i = 0; i < 4; i++) target[i] = 0;
+#ifdef TINK_PROXIMESH_MESH
+  if (meshHeld)  // same stop path as the failsafe: targets to zero, the ramp brings the duty down
+    for (int i = 0; i < 4; i++) target[i] = 0;
+#endif
 
   float step = cfg.ramp * dt;
   for (int i = 0; i < 4; i++) {
@@ -374,5 +400,13 @@ Timing timing() {
   Guard g;
   return tOut;
 }
+
+#ifdef TINK_PROXIMESH_MESH
+void meshGate(bool hold, bool timed, uint32_t until) {
+  meshUntil = until;  // deadline first, so the control task never pairs a new flag with an old deadline
+  meshTimed = timed;
+  meshHold = hold;
+}
+#endif
 
 }  // namespace motors

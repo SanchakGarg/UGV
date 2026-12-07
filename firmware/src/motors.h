@@ -56,4 +56,10 @@ void tel(Tel& t);
 bool probeStart(int m, String& why);
 bool probeTake(int& m, bool& ok, float& amps);  // true once when a probe has finished
 
+#ifdef TINK_PROXIMESH_MESH
+// Mesh motion hold (see mesh.cpp): forces every motor target to zero while `hold` is set, or while `timed` is set and
+// the millis() deadline `until` has passed. It never arms, drives or clears an emergency stop.
+void meshGate(bool hold, bool timed, uint32_t until);
+#endif
+
 }  // namespace motors
