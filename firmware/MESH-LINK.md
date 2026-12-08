@@ -10,14 +10,16 @@ compiled only into two extra PlatformIO environments. The default `glyph` enviro
 | `glyph_mesh_zone` | on | yes: held until the coordinator's `run_enable` arrives |
 
 Build and flash are the same as the default environment, for example `pio run -e glyph_mesh` and
-`pio run -e glyph_mesh -t upload`; the image is `.pio/build/glyph_mesh/firmware.bin`. Set `TINK_MESH_NODE_ID`,
-`TINK_MESH_NET_ID` (and optionally `TINK_MESH_COORD_ID`) in `platformio.ini` to match the mesh.
+`pio run -e glyph_mesh -t upload`; the image is `.pio/build/glyph_mesh/firmware.bin`. Set `TINK_MESH_NODE_ID`
+(30 is the ID the ProxiMesh demonstration registers for the UGV), `TINK_MESH_NET_ID` (and optionally
+`TINK_MESH_COORD_ID`) in `platformio.ini` to match the mesh.
 
 ## What it does
 
 - **Status.** Once a second it broadcasts a ProxiMesh HELLO frame: uptime, battery percentage, firmware version and the
-  current Wi-Fi channel. It can also send a pose frame; nothing on the rover knows its UWB position, so none is sent
-  until a source (the Jetson) provides one.
+  current Wi-Fi channel.
+- **Position.** The rover does not know its own UWB position. The Jetson computes it from the Qorvo tag on one of its
+  USB ports and sends it with `pos` (below); the mesh link forwards each one as a POSITION_EST frame.
 - **Zone.** It receives the coordinator's ZONE_STATUS frames. `run_enable` is the rover's only motion permission; it
   lasts 500 ms from its creation at the coordinator, less the frame's age.
 - **Hold.** When zone-aware is on and `run_enable` is absent, `0` or expired, or when a hold is commanded, every motor
@@ -26,7 +28,33 @@ Build and flash are the same as the default environment, for example `pio run -e
 Control, over any link that accepts JSON (`{"t":"mesh","op":...}`): `status`, `on`, `off`, `zone_on`, `zone_off`,
 `hold` (with `"ms"`, default 5000, at most 600000) and `release`. Settings are volatile and not saved. `off` is refused
 while zone-aware is on, so leaving the mesh cannot drop the hold. `status` returns the channel, whether motion is
-permitted or held, the last ZONE_STATUS and counters.
+permitted or held, the last ZONE_STATUS, counters (including forwarded and dropped positions) and `pos_age`, the time
+since the last forwarded position.
+
+### Position from the Jetson (`pos`)
+
+```
+{"t":"mesh","op":"pos","f":1,"st":2,"x":1234,"y":-560,"cxx":900,"cyy":900,"cxy":0,"n":3,"rb":7,"age":12,"seq":5}
+```
+
+| Field | Meaning |
+|---|---|
+| `f` | Registration version (frame id); must match the coordinator's, default 1 |
+| `st` | 0 lost, 1 degraded, 2 valid |
+| `x`, `y` | Position in mm in the coordinator's frame |
+| `cxx`, `cyy`, `cxy` | Covariance in mm² |
+| `n`, `rb` | Number of UWB references used and their bitmap |
+| `age` | ms since the ranges were acquired, when the Jetson wrote the line |
+| `seq` | Sequence number 0-255 |
+
+- The frame's target is always this rover's node ID: a position source cannot speak for another vehicle.
+- No reply when forwarded, because positions arrive several times a second. Malformed positions, and positions older
+  than 1 s, are refused with `{"t":"mesh","op":"pos","ok":false,"msg":...}`. More than 25 per second are dropped.
+- `TINK_MESH_POS_LINK_MS` (default 10) is added to the frame's age uncertainty for the link from the Jetson.
+- Nothing in `pos` touches the motors, the hold or the settings.
+
+The ProxiMesh repository's `platform/ros2/proximesh_ros` package is the Jetson side. It uses the Glyph's USB-C port, a
+separate JSON link, so the J6 UART to the Jetson's own software is not shared.
 
 ## Wi-Fi channel
 
@@ -74,11 +102,18 @@ default environment `mesh.cpp` compiles to an empty unit and each hook in `main.
 Cost of compiling the mesh in: +36,360 B flash (65.2 % to 67.0 % of the 1,966,080 B slot) and +2,864 B static RAM.
 All three environments build with no warnings.
 
+The table above is for the branch before the `pos` command. With `pos` and node ID 30, checked the same way (both
+`glyph` builds in the same path, date and time pinned): the default image is again 1,281,729 B flash and 61,512 B RAM,
+the same length as upstream, and differs only in the ELF hash field, the image checksum byte and the appended digest
+(65 bytes); all 834 non-debug ELF sections have the same sizes. `glyph_mesh_zone` is now 1,320,577 B flash (67.2 %)
+and 64,384 B RAM: +38,848 B and +2,872 B over the default image.
+
 ### Function checklist
 
 Default `glyph`: every item below is unaffected because the image has the same loadable content as before (above).
 
-With the mesh compiled in (`glyph_mesh`), checked by reading the code and by the build; none of it has run on hardware.
+With the mesh compiled in (`glyph_mesh`), checked by reading the code and by the build. The bench runs below exercised
+arm, drive, telemetry, the USB JSON link and the mesh on a bare Glyph S3; nothing has run on the controller board.
 
 | Function | Why it is unaffected |
 |---|---|
@@ -92,10 +127,38 @@ With the mesh compiled in (`glyph_mesh`), checked by reading the code and by the
 | Settings, flash writes | The mesh stores nothing in flash; its epoch comes from `esp_random()`. |
 | BOOT button | Not touched. |
 
-Residual risks, unmeasured: heap use of the ESP-NOW stack, Wi-Fi task load under a heavy mesh flood (web latency on
-core 0), the 1 kHz loop timing with the mesh running (`sys.ctl.*` in telemetry shows it), and whether ESP-NOW keeps
-working across the net.cpp mode changes (the peer is re-registered within 100 ms). The no-regression gate on the
-controller (R2 to R6) is still to be run with the maintainer.
+### Bench load runs (bare Glyph S3, dry run)
+
+A Glyph S3 with no carrier board: no motor drivers and no sensors, so the I2C bus reports errors in every image. Each
+run is 180 s with, at the same time: telemetry at 20 Hz, `ping` at 20 Hz and `drive` at 20 Hz (armed) on the USB JSON
+link; about 100 mesh frames/s received (a ProxiMesh node injecting 50 position frames/s, its relays, and the
+coordinator's heartbeats); no web client. Figures from the existing telemetry (`sys.ctl.*`, `sys.hz`, `sys.heap`) and
+`ping` round trips seen from the host.
+
+First, one run each: upstream `glyph` and the mesh image before `pos`. Both held 1000 Hz with no failsafe; longest gap
+between motor steps 1715 µs (upstream) and 1635 µs (mesh), 99th percentile 1662 and 1631 µs; main loop about 420 Hz in
+both; free heap 185,648 B and 182,884 B (the mesh's static RAM).
+
+Then the mesh image with `pos`, six runs alternating without and with positions at 5 Hz on the same USB link:
+
+| Measure (per run) | Without `pos` | With `pos` at 5 Hz |
+|---|---|---|
+| Motor task rate | 1000-1001 Hz | 1000-1001 Hz |
+| Gap between motor steps, 99th percentile | 1879, 1722, 1830 µs | 1937, 1866, 1839 µs |
+| Gap between motor steps, longest | 1925, 1754, 2111 µs | 2151, 1923, 1890 µs |
+| Longest motor step, median of the 1 s windows | 1301, 1274, 1296 µs | 1348, 1352, 1361 µs |
+| Main loop rate, median | 418, 418, 410 Hz | 398, 400, 399 Hz |
+| `ping` round trip, 99th percentile | 7.1-7.2 ms | 7.0-7.3 ms |
+| Failsafe or emergency stop | none | none |
+
+Reading: positions at 5 Hz cost the main loop about 4.5 % of its rate and lengthen the typical motor step by about
+50 µs, consistently. The worst gaps between motor steps vary from run to run by more than any difference between the
+two cases, and gaps just over 2 ms occur in both. The runs after the first two were slower overall, in every case, for
+a reason not found. A bare Glyph is not the controller: the acceptance runs belong on the controller with its sensors.
+
+Residual risks, unmeasured: web latency under a mesh flood (no web client in these runs), whether ESP-NOW keeps working
+across the net.cpp mode changes (the peer is re-registered within 100 ms), and the hold switching under load. The
+no-regression gate on the controller (R2 to R6) is still to be run with the maintainer.
 
 ## Library
 
