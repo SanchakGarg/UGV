@@ -449,8 +449,7 @@ static void handle(JsonObjectConst c, const Reply& r) {
 #ifdef TINK_PROXIMESH_MESH
   } else if (!strcmp(t, "mesh")) {
     JsonDocument d;
-    mesh::handle(c, d);
-    sendDoc(r, d);
+    if (mesh::handle(c, d)) sendDoc(r, d);
 #endif
   } else {
     ack(r, t, false, String("Unknown command: ") + t);

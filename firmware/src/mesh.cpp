@@ -25,11 +25,16 @@
 #ifndef TINK_MESH_ZONE_AWARE
 #define TINK_MESH_ZONE_AWARE 0
 #endif
+#ifndef TINK_MESH_POS_LINK_MS
+#define TINK_MESH_POS_LINK_MS 10  // age uncertainty added for the link from the position source (the Jetson)
+#endif
 
 namespace mesh {
 
 static constexpr uint32_t HELLO_PERIOD_MS = 1000;
 static constexpr uint32_t MAX_HOLD_MS = 600000;
+static constexpr uint32_t POS_MIN_GAP_MS = 40;    // at most 25 positions/s reach the mesh; extra ones are dropped
+static constexpr uint32_t POS_MAX_AGE_MS = 1000;  // older positions are refused
 
 static pm::EspNowLeaf leaf;
 static bool enabled = TINK_MESH_ENABLED;
@@ -37,6 +42,8 @@ static bool zoneAware = TINK_MESH_ZONE_AWARE;
 static uint32_t lastHello = 0, lastChCheck = 0;
 static uint8_t lastCh = 0;
 static bool lastHeld = false;
+static bool posSeen = false;
+static uint32_t posLastMs = 0, posTx = 0, posDrop = 0;
 
 static uint16_t fwVersion() {
   int a = 0, b = 0;
@@ -112,9 +119,59 @@ void loop() {
   }
 }
 
-void handle(JsonObjectConst c, JsonDocument& d) {
+// One 2-D position of this vehicle from its spatial host (the Jetson), forwarded as POSITION_EST. The target is
+// always this node, so the host cannot speak for another vehicle. Returns an error, or nullptr when the position
+// was forwarded or dropped by the rate cap. Nothing here touches the motors or the hold.
+static const char* forwardPose(JsonObjectConst c, uint32_t now) {
+  if (!enabled) return "turn the mesh on first";
+  if (!c["x"].is<int32_t>() || !c["y"].is<int32_t>() || !c["st"].is<uint8_t>()) return "pos needs x, y (mm) and st";
+  uint8_t st = c["st"].as<uint8_t>();
+  uint32_t age = c["age"] | 0u;
+  if (st > 2) return "st must be 0 (lost), 1 (degraded) or 2 (valid)";
+  if (age > POS_MAX_AGE_MS) {
+    posDrop++;
+    return "position too old";
+  }
+  if (posSeen && now - posLastMs < POS_MIN_GAP_MS) {
+    posDrop++;
+    return nullptr;
+  }
+  pm_pose_rec p;
+  memset(&p, 0, sizeof p);
+  p.target = TINK_MESH_NODE_ID;
+  p.frame_id = (uint8_t)(c["f"] | 1u);  // registration version, as in the coordinator's configuration
+  p.mode = 1;                           // MULTILAT_2D
+  p.state = st;
+  p.n_refs = (uint8_t)(c["n"] | 0u);
+  p.ref_bitmap = (uint16_t)(c["rb"] | 0u);
+  p.x_mm = c["x"].as<int32_t>();
+  p.y_mm = c["y"].as<int32_t>();
+  p.cov_xx = c["cxx"] | 0u;  // mm^2
+  p.cov_yy = c["cyy"] | 0u;
+  p.cov_xy = c["cxy"] | 0;
+  p.age_us = age * 1000u;  // age at the host when it wrote the line
+  p.age_unc_10us = (uint16_t)(TINK_MESH_POS_LINK_MS * 100u);
+  p.estimator_id = TINK_MESH_NODE_ID;
+  p.est_seq = (uint8_t)(c["seq"] | 0u);
+  posSeen = true;
+  posLastMs = now;
+  if (leaf.sendPose(p)) posTx++;
+  else posDrop++;
+  return nullptr;
+}
+
+bool handle(JsonObjectConst c, JsonDocument& d) {
   const char* op = c["op"] | "status";
   uint32_t now = millis();
+  if (!strcmp(op, "pos")) {  // no reply unless refused: positions arrive several times a second
+    const char* e = forwardPose(c, now);
+    if (!e) return false;
+    d["t"] = "mesh";
+    d["op"] = op;
+    d["ok"] = false;
+    d["msg"] = e;
+    return true;
+  }
   d["t"] = "mesh";
   d["op"] = op;
   const char* err = nullptr;
@@ -138,7 +195,7 @@ void handle(JsonObjectConst c, JsonDocument& d) {
   } else if (!strcmp(op, "release")) {
     leaf.core().clearHold();
   } else if (strcmp(op, "status")) {
-    err = "op must be status, on, off, zone_on, zone_off, hold or release";
+    err = "op must be status, on, off, zone_on, zone_off, hold, release or pos";
   }
   d["ok"] = err == nullptr;
   if (err) d["msg"] = err;
@@ -174,7 +231,11 @@ void handle(JsonObjectConst c, JsonDocument& d) {
     n["dup"] = k.verdict[pm::RX_DUPLICATE];
     n["exp"] = k.verdict[pm::RX_EXPIRED];
     n["bad"] = k.verdict[pm::RX_BAD_FRAME] + k.verdict[pm::RX_BAD_PAYLOAD];
+    n["pos"] = posTx;
+    n["pos_drop"] = posDrop;
   }
+  d["pos_age"] = posSeen ? (int32_t)(now - posLastMs) : -1;  // ms since the last forwarded position, -1 = none yet
+  return true;
 }
 
 }  // namespace mesh
