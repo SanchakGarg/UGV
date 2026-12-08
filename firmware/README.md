@@ -512,6 +512,8 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 | `led.eyeRev` | `false` | `eyes`: the chain starts at the rover's right eye |
 | `led.eyeMirror` | `false` | `eyes`: the second eye in the chain is wired the other way round |
 
+A sensor that isn't found after 3 tries (about 6 s for the INA226, 9 s for the BNO055) is left alone, and the log says so. The search starts again after an I2C scan, any change to the `imu` or `pwr` settings, or `imu reset`. A sensor that stops answering later gets 3 tries again. The search probes each address before reading it, so a missing sensor doesn't fill the USB console with `Wire.cpp` errors.
+
 The defaults themselves are in `src/config.h`, and the default network list in `setDefaults()` in
 `src/config.cpp`.
 

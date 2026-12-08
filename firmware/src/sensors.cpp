@@ -40,6 +40,11 @@ static bool present(uint8_t a) {
   return Wire.endTransmission() == 0;
 }
 
+// A sensor that isn't found after this many tries is left alone until something asks to look again (a sensors
+// setting change, an I2C scan, `imu reset`). A missing device used to be probed forever, and every failed read
+// makes the Arduino core print an error on the USB console.
+constexpr uint8_t SEARCH_TRIES = 3;
+
 // ---------------------------------------------------------------- BNO055
 namespace bno {
 constexpr uint8_t CHIP_ID = 0x00, PAGE_ID = 0x07, DATA = 0x08, UNIT_SEL = 0x3B, OPR_MODE = 0x3D, PWR_MODE = 0x3E,
@@ -73,6 +78,7 @@ static void axisRemap(uint16_t rot, int8_t z, uint8_t& mapCfg, uint8_t& mapSign)
 
 static uint8_t imuAddr = 0;
 static uint32_t imuNextTry = 0;
+static uint8_t imuTries = 0;
 
 static bool loadCal(uint8_t* ofs) {
   Preferences pr;
@@ -85,7 +91,7 @@ static bool loadCal(uint8_t* ofs) {
 static bool imuInit() {
   uint8_t id = 0, addr = 0;
   for (uint8_t a : {0x28, 0x29})
-    if (rd(a, bno::CHIP_ID, &id, 1) && id == 0xA0) {
+    if (present(a) && rd(a, bno::CHIP_ID, &id, 1) && id == 0xA0) {  // address probe first: silent when absent
       addr = a;
       break;
     }
@@ -141,6 +147,7 @@ static void imuLost() {
   portEXIT_CRITICAL(&mux);
   imuAddr = 0;
   imuNextTry = millis() + 3000;
+  imuTries = 0;  // it was there: look for it again, SEARCH_TRIES times
 }
 
 static inline int16_t s16(const uint8_t* b) { return (int16_t)(b[0] | (b[1] << 8)); }
@@ -228,10 +235,11 @@ static void imuCalClear() {
 static uint8_t inaAddr = 0;
 static uint32_t inaNextTry = 0, inaLastMs = 0;
 static uint8_t inaFails = 0;
+static uint8_t inaTries = 0;
 
 static bool inaIsAt(uint8_t a) {
   uint8_t b[2];
-  return rd(a, 0xFE, b, 2) && b[0] == 0x54 && b[1] == 0x49;  // manufacturer ID "TI"
+  return present(a) && rd(a, 0xFE, b, 2) && b[0] == 0x54 && b[1] == 0x49;  // manufacturer ID "TI"
 }
 
 static bool inaInit() {
@@ -264,6 +272,7 @@ static void inaRead() {
       logw("INA226 stopped answering");
       inaAddr = 0;
       inaNextTry = millis() + 2000;
+      inaTries = 0;
       portENTER_CRITICAL(&mux);
       pwrS.ok = false;
       portEXIT_CRITICAL(&mux);
@@ -300,6 +309,7 @@ static void task(void*) {
       imuAddr = 0;
       inaAddr = 0;
       imuNextTry = inaNextTry = 0;
+      imuTries = inaTries = 0;
       portENTER_CRITICAL(&mux);
       imuS.ok = false;
       pwrS.ok = false;
@@ -309,6 +319,7 @@ static void task(void*) {
       wantImuReset = false;
       imuAddr = 0;
       imuNextTry = 0;
+      imuTries = 0;
     }
     if (wantCalSave) {
       wantCalSave = false;
@@ -327,11 +338,15 @@ static void task(void*) {
       scanResult = f;
       portEXIT_CRITICAL(&mux);
       scanReady = true;
+      imuTries = inaTries = 0;  // a scan is a good moment to look for missing sensors again
+      imuNextTry = inaNextTry = 0;
     }
 
     if (cfg.imuEn) {
-      if (!imuAddr && now >= imuNextTry) {
-        if (!imuInit()) imuNextTry = now + 3000;
+      if (!imuAddr && imuTries < SEARCH_TRIES && now >= imuNextTry) {
+        if (imuInit()) imuTries = 0;
+        else if (++imuTries < SEARCH_TRIES) imuNextTry = now + 3000;
+        else logw("BNO055 not found at 0x28/0x29: not looking again (I2C scan or `imu reset` looks again)");
       } else if (imuAddr && now >= nextImu) {
         nextImu = now + 20;  // 50 Hz
         imuRead();
@@ -346,8 +361,10 @@ static void task(void*) {
     script::sensorsTick();  // the sensors code block shares this task, and with it the I2C bus
 
     if (cfg.pwrEn) {
-      if (!inaAddr && now >= inaNextTry) {
-        if (!inaInit()) inaNextTry = now + 2000;
+      if (!inaAddr && inaTries < SEARCH_TRIES && now >= inaNextTry) {
+        if (inaInit()) inaTries = 0;
+        else if (++inaTries < SEARCH_TRIES) inaNextTry = now + 2000;
+        else logw("INA226 not found at 0x40-0x4F: not looking again (I2C scan or a power setting change looks again)");
       } else if (inaAddr && now >= nextIna) {
         nextIna = now + 50;  // 20 Hz
         inaRead();
