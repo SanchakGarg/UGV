@@ -33,6 +33,7 @@ import curses
 import json
 import locale
 import os
+import signal
 import threading
 import time
 from datetime import datetime
@@ -1113,11 +1114,24 @@ def main() -> None:
 
     tele = Teleop(args, rover, cam, rec, log)
     locale.setlocale(locale.LC_ALL, "")  # box drawing characters
+
+    # An SSH drop (SIGHUP), a closed terminal window or `kill` (SIGTERM) must still stop the rover and close the
+    # recording: a .rrd that is never closed is cut off mid-chunk and the viewer refuses it.
+    class Hangup(Exception):
+        pass
+
+    def on_signal(signum, _frame):
+        raise Hangup(signal.Signals(signum).name)
+
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, on_signal)
     try:
         curses.wrapper(tele.run)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Hangup, curses.error):  # curses.error: the terminal went away under endwin()
         pass
     finally:
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)  # nothing may interrupt the shutdown below
         for _ in range(3):  # stop and disarm before anything else
             rover.send({"t": "stop"})
         rover.send({"t": "disarm"})
@@ -1126,8 +1140,11 @@ def main() -> None:
         if cam is not None:
             cam.running = False
         time.sleep(0.2)
-        for _, _, msg in list(log.lines)[-3:]:
-            print(msg)
+        try:  # the terminal may be gone (SSH dropped)
+            for _, _, msg in list(log.lines)[-3:]:
+                print(msg)
+        except OSError:
+            pass
         # The rover is stopped and the file is closed. Skip interpreter teardown: depthai can crash there if its
         # thread is still inside Device() (searching for a camera).
         os._exit(0)

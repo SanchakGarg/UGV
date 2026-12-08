@@ -91,6 +91,22 @@ Size at the defaults (24 fps, JPEG 90, depth on) is about 8-15 MB/s, mostly dept
 `--lossless` makes it much bigger. The Recording panel shows the live size and rate. Other options: `--fps`, `--jpeg`
 (0 = raw), `--preset ROBOTICS`, `--speed`, `--turn`. `python teleop.py -h` lists them all.
 
+### "Failed to decode frame ... exceeds file size"
+
+The file is cut off: it was copied while it was still recording, the copy didn't finish, or the script was killed
+before it closed the file (power loss, `kill -9`). Copy a file only after the Recording panel says *not recording*.
+Since the latest version, an SSH drop, a closed terminal or `kill` still close the file properly. Running the script
+inside `tmux` also keeps a recording going through an SSH drop.
+
+A cut-off file can be repaired. This keeps everything up to the cut:
+
+```bash
+rerun rrd filter broken.rrd -o fixed.rrd     # same on Windows: rerun rrd filter C:\path\broken.rrd -o C:\path\fixed.rrd
+rerun rrd verify fixed.rrd
+```
+
+`rerun` comes with `pip install rerun-sdk`. Use the same version as the Jetson (`pip show rerun-sdk` there).
+
 ## Notes
 
 - The camera always runs, so you can see its frame rate. It only encodes and saves frames while recording. If it's
