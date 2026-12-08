@@ -22,7 +22,7 @@ WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 T0 = time.time()
 
 cfg = {
-    "name": "tink",
+    "name": "UGV",
     "wifi": {"nets": [{"ssid": "HomeHub", "lock": True}], "ap_ssid": "Tink", "ap_lock": False, "timeout": 12},
     "ctrl": {"src": "any", "timeout": 500, "max": 1, "ramp": 4, "turn": 0.7},
     "mot": {"freq": 20000, "inv": [False] * 4, "pos": [0, 1, 2, 3], "en": [True] * 4,
@@ -108,7 +108,7 @@ def telemetry():
                 "cal": [3, 3, 2, 3], "tc": 31, "hz": 50, "addr": 40, "cs": True},
         "pw": {"ok": True, "v": round(v, 2), "a": round(a, 2), "w": round(v * a, 1), "wh": round(t / 400, 2),
                "ah": round(t / 4800, 3), "pct": int((v - 9.9) / 2.7 * 100)},
-        "net": {"state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local"},
+        "net": {"state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "ugv.local"},
         "port": {"mode": cfg["port"]["mode"], "st": "UART 115200 baud", "rx": 0, "tx": 0, "err": 0},
         "io": -1 if cfg["io35"] == "off" else state["io"],
         "scr": {"l": {"st": scr["lights"], "us": 310, "mem": 9000}, "s": {"st": scr["sensors"], "us": 900, "mem": 7000},
@@ -154,7 +154,7 @@ async def handle(ws, m):
     if t == "hello":
         await reply(ws, {"t": "info", "fw": "1.0.0-mock", "board": "UGV Controller (Glyph ESP32-S3)", "chip": "ESP32-S3",
                          "rev": 0, "mac": "34:85:18:00:00:01", "flash": 4194304, "built": "mock", "link": "web", "cfg": cfg})
-        await reply(ws, {"t": "log", "l": "i", "ms": 1200, "msg": "Joined \"HomeHub\": http://192.168.1.42 or http://tink.local"})
+        await reply(ws, {"t": "log", "l": "i", "ms": 1200, "msg": "Joined \"HomeHub\": http://192.168.1.42 or http://ugv.local"})
         await reply(ws, {"t": "script_ui", **decl})
     elif t == "ping":
         await reply(ws, {"t": "pong", "id": m.get("id")})

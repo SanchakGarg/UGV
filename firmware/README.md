@@ -62,7 +62,7 @@ Once the board runs this firmware and is on your network (or you're on its hotsp
 cable. Either:
 
 ```sh
-pio run -e glyph_ota -t upload                              # espota to tink.local
+pio run -e glyph_ota -t upload                              # espota to ugv.local
 pio run -e glyph_ota -t upload --upload-port 192.168.1.42   # if mDNS doesn't resolve
 ```
 
@@ -70,7 +70,7 @@ or build with `pio run` and, on the interface's **System** page, choose `.pio/bu
 *Firmware update*. The same upload works from a script:
 
 ```sh
-curl -F firmware=@.pio/build/glyph/firmware.bin http://tink.local/api/ota
+curl -F firmware=@.pio/build/glyph/firmware.bin http://ugv.local/api/ota
 ```
 
 - **The motors are disarmed** when an update starts, and arming and probes are refused until it finishes. The rover
@@ -95,11 +95,11 @@ At power-up the board:
 3. While it hosts `Tink`, it looks for its saved networks again every minute, as long as nobody is connected to the
    hotspot.
 
-On a network, the board is at **http://tink.local** (mDNS; the name follows the `name` setting). The USB console
+On a network, the board is at **http://ugv.local** (mDNS; the name follows the `name` setting). The USB console
 also prints the address:
 
 ```
-[i] Joined "HomeHub": http://192.168.1.42 or http://tink.local
+[i] Joined "HomeHub": http://192.168.1.42 or http://ugv.local
 ```
 
 Some Android phones don't resolve `.local` names: use the IP address there. The **Network** page shows it too.
@@ -127,7 +127,7 @@ open firmware/web/index.html                # macOS; or double-click it
 
 In the connect dialog, under **USB cable**, press **Choose serial port** and pick the board. Browsers only allow Web Serial on secure pages,
 so this doesn't work from the page the rover serves over plain `http://`. The same local page also connects over
-Wi-Fi: type the rover's address (`tink.local`, an IP, or `192.168.4.1`) into the connect dialog.
+Wi-Fi: type the rover's address (`ugv.local`, an IP, or `192.168.4.1`) into the connect dialog.
 
 ### From your own code
 
@@ -146,7 +146,7 @@ for line in s:
         print(m["pw"].get("v"), "V", m["m"]["a"], "A")
 ```
 
-Over Wi-Fi, open a WebSocket to `ws://tink.local/ws` and send the same objects, one per message.
+Over Wi-Fi, open a WebSocket to `ws://ugv.local/ws` and send the same objects, one per message.
 
 ## The BOOT button
 
@@ -330,7 +330,7 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
     "cs": true                            // a saved calibration exists
   },
   "pw": { "ok": true, "v": 11.82, "a": 8.9, "w": 105.2, "wh": 1.3, "ah": 0.11, "pct": 71 },
-  "net": { "state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "tink.local" },
+  "net": { "state": "online", "ssid": "HomeHub", "ip": "192.168.1.42", "rssi": -58, "host": "ugv.local" },
   "port": { "mode": "uart", "st": "UART 115200 baud", "rx": 120, "tx": 5400, "err": 0 },
   "io": -1,                               // GPIO35 level, -1 when unused
   "sys": {
@@ -381,9 +381,9 @@ failsafe like everything else, so the motors stop 0.5 s after the last command u
 For scripts and `curl`. CORS is open (`Access-Control-Allow-Origin: *`).
 
 ```sh
-curl http://tink.local/api/state                                  # latest telemetry (same as "tel")
-curl -X POST http://tink.local/api/cmd -d '{"t":"estop"}'         # one JSON command, answers 202
-curl -X POST http://tink.local/api/cmd -d '{"t":"cfg","set":{"led":{"fx":"rainbow"}}}'
+curl http://ugv.local/api/state                                  # latest telemetry (same as "tel")
+curl -X POST http://ugv.local/api/cmd -d '{"t":"estop"}'         # one JSON command, answers 202
+curl -X POST http://ugv.local/api/cmd -d '{"t":"cfg","set":{"led":{"fx":"rainbow"}}}'
 ```
 
 `POST /api/ota` takes a firmware `.bin` as a multipart upload (see [Over Wi-Fi (OTA)](#over-wi-fi-ota)) and answers
@@ -471,7 +471,7 @@ calibration. Change any of them with `{"t":"cfg","set":{...}}` or
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | `tink` | Host name: the board answers at `<name>.local` |
+| `name` | `UGV` | Host name: the board answers at `<name>.local` (`ugv.local`) |
 | `wifi.nets` | `HomeHub` | Saved networks (read-only here; use `wifi_connect` / `wifi_forget`) |
 | `wifi.ap_ssid` | `Tink` | Hotspot name |
 | `wifi.ap_pass` | empty (open) | Hotspot password, 8+ characters. Write-only; `ap_lock` says whether one is set |
@@ -698,7 +698,7 @@ so it isn't a container; these only serve, mock or build it.
 
 ```sh
 docker compose up mock            # pretend rover + interface: http://localhost:8080/?rover=localhost:8080
-docker compose up ui              # the interface alone (nginx): http://localhost:8081/?rover=tink.local
+docker compose up ui              # the interface alone (nginx): http://localhost:8081/?rover=ugv.local
 docker compose run --rm build     # build the firmware with PlatformIO: .pio/build/glyph/firmware.bin
 ```
 

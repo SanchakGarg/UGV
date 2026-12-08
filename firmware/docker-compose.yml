@@ -1,5 +1,5 @@
 # docker compose up mock                       -> http://localhost:8080/?rover=localhost:8080  (pretend rover)
-# docker compose up ui                         -> http://localhost:8081/?rover=tink.local      (real rover)
+# docker compose up ui                         -> http://localhost:8081/?rover=ugv.local       (real rover)
 # docker compose run --rm build                -> .pio/build/glyph/firmware.bin
 services:
   mock:

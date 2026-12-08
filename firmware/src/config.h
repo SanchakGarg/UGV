@@ -14,7 +14,7 @@ struct WifiNet {
 };
 
 struct Config {
-  String name = "tink";  // hostname and mDNS name (tink.local)
+  String name = "UGV";  // hostname and mDNS name (ugv.local)
 
   // Wi-Fi: saved networks are tried strongest-first; if none connects, the board hosts its own network.
   std::vector<WifiNet> nets;

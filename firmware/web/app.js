@@ -104,7 +104,7 @@ class MockLink {
   constructor(h) {
     this.h = h; this.t0 = performance.now(); this.timer = null; this.hz = 20;
     this.cfg = {
-      name: 'tink',
+      name: 'UGV',
       wifi: { nets: [{ ssid: 'HomeHub', lock: true }], ap_ssid: 'Tink', ap_lock: false, timeout: 12 },
       ctrl: { src: 'any', timeout: 500, max: 1, ramp: 4, turn: 0.7 },
       mot: { freq: 20000, inv: [false, false, false, false], pos: [0, 1, 2, 3], en: [true, true, true, true], apv: 28.9, trip: 25, fault_v: 1.3, deadband: 0.02, min_duty: 0.15 },
@@ -388,7 +388,7 @@ function setChip(cls, text) {
 }
 
 function initConnect() {
-  $('#hostIn').value = localStorage.getItem('tink.host') || 'tink.local';
+  $('#hostIn').value = localStorage.getItem('tink.host') || 'ugv.local';
   $('#wsForm').addEventListener('submit', (e) => { e.preventDefault(); connectWs($('#hostIn').value); });
   const sb = $('#serialBtn'), why = $('#serialWhy');
   if (!('serial' in navigator)) {
