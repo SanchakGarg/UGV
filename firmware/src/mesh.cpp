@@ -11,7 +11,7 @@
 #include "sensors.h"
 
 #ifndef TINK_MESH_NODE_ID
-#define TINK_MESH_NODE_ID 20  // 1..239; must be unique in the mesh
+#define TINK_MESH_NODE_ID 30  // 1..239; must be unique in the mesh
 #endif
 #ifndef TINK_MESH_NET_ID
 #define TINK_MESH_NET_ID 1
