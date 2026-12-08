@@ -55,11 +55,19 @@ The terminal must be at least 84 x 30. The board starts disarmed: press `g` to a
 | `m` | drop a numbered marker into the recording's log |
 | `Ctrl+C` | quit. Stops and disarms the rover, and closes the recording properly |
 
-**How "hold" works in a terminal.** Terminals only report key presses, not releases. A held key auto-repeats, so the
-rover drives while repeats keep arriving and stops 0.15 s after they end. A single tap drives for 0.55 s, which
-bridges the keyboard's delay before auto-repeat starts. If your keyboard's repeat delay is longer, raise
-`--hold-first`. Over a laggy SSH link, use latch mode (`l`). Whatever happens to the terminal, the board stops by itself
-if no command arrives for 0.5 s (`ctrl.timeout`).
+**How "hold" works.** The Drive panel's *input* line shows which of two modes the script is using:
+
+- **● key press + release:** terminals that speak the kitty keyboard protocol (kitty, WezTerm, Ghostty, foot,
+  iTerm2, Alacritty) report real key releases. The rover drives exactly while a key is down and stops the moment
+  it's let go. You can hold two keys at once: `w`+`a` / `w`+`d` drive in an arc. Over SSH, it's your laptop's terminal
+  that counts. The script turns this on by itself when the terminal answers; `--no-kitty` turns it off.
+- **◐ auto-repeat:** other terminals (GNOME Terminal, macOS Terminal, tmux, the Linux console) only send key presses.
+  A held key auto-repeats, and the rover drives while repeats keep arriving. The script learns how repeats really
+  arrive and waits for the slowest recent gap, so lag over SSH or Wi-Fi doesn't break the motion. It waits from
+  0.15 s to 0.5 s (`--hold-repeat`, `--hold-max`), and the panel shows the current value. A single tap drives for about
+  the keyboard's repeat delay. If you want driving to be exact, use one of the terminals above.
+
+Either way, the board stops by itself if no command arrives for 0.5 s (`ctrl.timeout`).
 
 ## Recordings
 
@@ -79,7 +87,7 @@ rover telemetry.
 | `log` | board log, acks, keys (arm, stop...), markers |
 | `calibration` | the OAK's full calibration as JSON, for stereo / VSLAM work later |
 
-Size at the defaults (15 fps, JPEG 90, depth on) is about 5-10 MB/s, mostly depth. `--no-depth` makes it much smaller.
+Size at the defaults (24 fps, JPEG 90, depth on) is about 8-15 MB/s, mostly depth. `--no-depth` makes it much smaller.
 `--lossless` makes it much bigger. The Recording panel shows the live size and rate. Other options: `--fps`, `--jpeg`
 (0 = raw), `--preset ROBOTICS`, `--speed`, `--turn`. `python teleop.py -h` lists them all.
 

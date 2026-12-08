@@ -495,15 +495,113 @@ class Camera:
 
 # --------------------------------------------------------------------------------------------- keys + screen
 
-DRIVE_KEYS = {  # key -> (throttle, turn) direction
-    ord("w"): (1, 0), curses.KEY_UP: (1, 0),
-    ord("s"): (-1, 0), curses.KEY_DOWN: (-1, 0),
-    ord("a"): (0, -1), curses.KEY_LEFT: (0, -1),
-    ord("d"): (0, 1), curses.KEY_RIGHT: (0, 1),
-    ord("q"): (1, -0.5), ord("e"): (1, 0.5),
-    ord("z"): (-1, -0.5), ord("c"): (-1, 0.5),
+DRIVE = {  # key name -> (throttle, turn) direction
+    "w": (1, 0), "up": (1, 0), "s": (-1, 0), "down": (-1, 0),
+    "a": (0, -1), "left": (0, -1), "d": (0, 1), "right": (0, 1),
+    "q": (1, -0.5), "e": (1, 0.5), "z": (-1, -0.5), "c": (-1, 0.5),
 }
 MOTOR_STATE = ["off", "idle", "run", "noload", "FAULT", "probe"]
+PRESS, REPEAT, RELEASE = 1, 2, 3
+# kitty keyboard protocol flags: 1 disambiguate, 2 report press/repeat/release, 8 every key as an escape code
+# (needed for releases of plain letters). Supported by kitty, WezTerm, Ghostty, foot, iTerm2, Alacritty and others.
+KITTY_FLAGS = 1 | 2 | 8
+
+
+class KeyReader:
+    """Turns terminal input bytes into (key name, event) pairs.
+
+    Plain terminals only send key presses (and auto-repeats of them). Terminals that speak the kitty keyboard
+    protocol also send real releases: then driving follows the keys exactly, and several can be held at once."""
+
+    ARROWS = {"A": "up", "B": "down", "C": "right", "D": "left"}
+
+    def __init__(self):
+        self.buf = []
+        self.esc_t = None
+
+    def feed(self, b: int) -> None:
+        self.buf.append(b)
+
+    def events(self, now: float) -> list:
+        out, buf = [], self.buf
+        while buf:
+            b = buf[0]
+            if b != 27:
+                buf.pop(0)
+                if b == 3:
+                    out.append(("ctrl-c", PRESS))
+                elif b == 4:
+                    out.append(("ctrl-d", PRESS))
+                elif b in (10, 13):
+                    out.append(("enter", PRESS))
+                elif 32 <= b < 127:
+                    out.append((chr(b).lower(), PRESS))
+                continue
+            if len(buf) == 1:  # a lone ESC, or the start of a sequence still on its way
+                if self.esc_t is None:
+                    self.esc_t = now
+                if now - self.esc_t > 0.05:
+                    buf.pop(0)
+                    self.esc_t = None
+                    out.append(("esc", PRESS))
+                break
+            self.esc_t = None
+            if buf[1] == ord("O"):  # SS3 arrows
+                if len(buf) < 3:
+                    break
+                f = chr(buf[2])
+                del buf[:3]
+                if f in self.ARROWS:
+                    out.append((self.ARROWS[f], PRESS))
+                continue
+            if buf[1] != ord("["):  # Alt+key: drop the ESC, keep the key
+                buf.pop(0)
+                continue
+            i = 2
+            while i < len(buf) and not 0x40 <= buf[i] <= 0x7E:
+                i += 1
+            if i >= len(buf):
+                if len(buf) > 64:
+                    buf.clear()
+                break
+            params, final = bytes(buf[2:i]).decode(errors="replace"), chr(buf[i])
+            del buf[:i + 1]
+            try:
+                ev = self._csi(params, final)
+            except ValueError:
+                ev = None
+            if ev:
+                out.append(ev)
+        return out
+
+    def _csi(self, params: str, final: str):
+        if params.startswith("?"):
+            return ("kitty-ok", PRESS) if final == "u" else None  # reply to the support query (or DA reply)
+        if params == "" and final in "IO":
+            return ("focus-in" if final == "I" else "focus-out", PRESS)
+        parts = params.split(";")
+        mods, ev = 1, PRESS
+        if len(parts) > 1 and parts[1]:
+            m = parts[1].split(":")
+            mods = int(m[0] or 1)
+            if len(m) > 1 and m[1]:
+                ev = int(m[1])
+        if final == "u":
+            code = int(parts[0].split(":")[0] or 0)
+            ctrl = (mods - 1) & 4
+            if ctrl and code in (99, 100):
+                return ("ctrl-c" if code == 99 else "ctrl-d", ev)
+            if code == 13:
+                return ("enter", ev)
+            if code == 27:
+                return ("esc", ev)
+            if 32 <= code < 127:
+                return (chr(code).lower(), ev)
+            return None  # modifier keys, keypad, function keys
+        if final in self.ARROWS:
+            return (self.ARROWS[final], ev)
+        return None
+
 
 class Teleop:
     def __init__(self, args, rover: Rover, cam: Camera | None, rec: Recorder, log: Log):
@@ -511,64 +609,135 @@ class Teleop:
         self.speed = args.speed
         self.latch = False
         self.dir = (0.0, 0.0)
+        self.moving_until = 0.0  # keep sending zeros briefly after a release so the board ramps down cleanly
+        self.cmd = (0.0, 0.0)
+        self.kitty = False       # terminal reports real key releases
+        self.held = {}           # kitty mode: drive key -> time of its last press/repeat
+        # auto-repeat mode: hold until a deadline that each repeat pushes out, learned from how repeats arrive
         self.deadline = 0.0
         self.last_key = None
         self.last_key_t = 0.0
-        self.moving_until = 0.0  # keep sending zeros briefly after a release so the board ramps down cleanly
-        self.cmd = (0.0, 0.0)
+        self.awaiting_first_repeat = False
+        self.gaps = collections.deque(maxlen=400)   # time between repeats of a held key (~10 s of holding)
+        self.delays = collections.deque(maxlen=20)  # time from a press to its first repeat
 
-    def key(self, k: int, now: float) -> bool:
-        """Handle one key. Returns False to quit."""
-        if k in (3, 4):  # Ctrl+C, Ctrl+D
-            return False
-        if k in DRIVE_KEYS:
+    # ---- auto-repeat timing
+
+    def release_timeout(self) -> float:
+        """How long after the last repeat a key counts as released. Covers the slowest repeats seen recently
+        (network jitter over SSH), within --hold-repeat .. --hold-max."""
+        if len(self.gaps) < 8:
+            return self.a.hold_repeat
+        # The slowest recent gap, not a percentile: a stall every few seconds is rare but is exactly what stutters.
+        return min(self.a.hold_max, max(self.a.hold_repeat, 1.2 * max(self.gaps) + 0.03))
+
+    def first_hold(self) -> float:
+        """How long one press drives before the first auto-repeat must arrive: the keyboard's repeat delay."""
+        if not self.delays:
+            return self.a.hold_first
+        d = sorted(self.delays)[len(self.delays) // 2]
+        return min(1.0, max(0.25, 1.15 * d + 0.05))
+
+    def _repeat_drive(self, name: str, now: float) -> None:
+        gap = now - self.last_key_t
+        if name == self.last_key and gap < 1.0:
+            if self.awaiting_first_repeat:
+                self.delays.append(gap)
+                self.awaiting_first_repeat = False
+            elif gap < self.a.hold_max:  # longer gaps are a release and a new press: can't be bridged anyway
+                self.gaps.append(gap)
+            self.deadline = now + self.release_timeout()
+        else:
+            self.awaiting_first_repeat = True
+            self.deadline = now + self.first_hold()
+        self.dir = DRIVE[name]
+        self.last_key, self.last_key_t = name, now
+
+    # ---- keys
+
+    def enable_kitty(self) -> None:
+        if not self.kitty:
+            self.kitty = True
+            os.write(1, f"\x1b[>{KITTY_FLAGS}u\x1b[?1004h".encode())  # push flags; report focus in/out
+            self.log("Terminal reports key releases: driving follows the keys exactly")
+
+    def disable_kitty(self) -> None:
+        if self.kitty:
+            os.write(1, b"\x1b[<u\x1b[?1004l")
+            self.kitty = False
+
+    def key(self, name: str, ev: int, now: float) -> bool:
+        """Handle one key event. Returns False to quit."""
+        if name in ("ctrl-c", "ctrl-d"):
+            return ev != PRESS
+        if name == "kitty-ok":
+            self.enable_kitty()
+            return True
+        if name == "focus-out":  # releases can't arrive while another window has the keyboard
+            self.held.clear()
+            return True
+        if name in DRIVE:
             if self.latch:
-                self.dir = DRIVE_KEYS[k]
+                if ev == PRESS:
+                    self.dir = DRIVE[name]
+            elif self.kitty:
+                if ev == RELEASE:
+                    self.held.pop(name, None)
+                else:
+                    self.held[name] = now
             else:
-                # Terminals only send key presses, not releases. A held key auto-repeats: the first repeat comes
-                # after the keyboard's repeat delay, then every ~30-90 ms. Hold long enough to bridge the first
-                # gap, then release shortly after the repeats stop.
-                repeat = k == self.last_key and now - self.last_key_t < self.a.hold_first + 0.05
-                self.deadline = now + (self.a.hold_repeat if repeat else self.a.hold_first)
-                self.dir = DRIVE_KEYS[k]
-            self.last_key, self.last_key_t = k, now
+                self._repeat_drive(name, now)
+            return True
+        if ev != PRESS:
             return True
         self.last_key = None
-        c = chr(k) if 0 <= k < 256 else ""
-        if c == " ":
+        if name == " ":
             self.dir = (0.0, 0.0)
+            self.held.clear()
             self.rover.send({"t": "stop"})
             self.log("stop")
-        elif c == "g":
+        elif name == "g":
             self.rover.send({"t": "arm"})
             self.log("arm")
-        elif c == "b":
+        elif name == "b":
             self.dir = (0.0, 0.0)
+            self.held.clear()
             self.rover.send({"t": "disarm"})
             self.log("disarm")
-        elif c == "x":
+        elif name == "x":
             self.dir = (0.0, 0.0)
+            self.held.clear()
             self.rover.send({"t": "estop"})
             self.log("EMERGENCY STOP", "w")
-        elif c.isdigit():
-            self.speed = 1.0 if c == "0" else int(c) / 10
-        elif c in "-_":
+        elif len(name) == 1 and name.isdigit():
+            self.speed = 1.0 if name == "0" else int(name) / 10
+        elif name in ("-", "_"):
             self.speed = max(0.05, round(self.speed - 0.05, 2))
-        elif c in "=+":
+        elif name in ("=", "+"):
             self.speed = min(1.0, round(self.speed + 0.05, 2))
-        elif c == "l":
+        elif name == "l":
             self.latch = not self.latch
             self.dir = (0.0, 0.0)
+            self.held.clear()
             self.log(f"latch mode {'on' if self.latch else 'off'}")
-        elif c == "r":
+        elif name == "r":
             self.rec.toggle()
-        elif c == "m":
+        elif name == "m":
             self.rec.marker()
         return True
 
     def tick(self, now: float) -> None:
         """Called at the drive rate (20 Hz)."""
-        if not self.latch and now > self.deadline:
+        if self.latch:
+            pass
+        elif self.kitty:
+            # Release events are what stop the rover; this only catches one that never arrived.
+            for k in [k for k, t in self.held.items() if now - t > self.a.hold_safety]:
+                del self.held[k]
+            y = sum(DRIVE[k][0] for k in self.held)
+            x = sum(DRIVE[k][1] for k in self.held)
+            self.dir = (max(-1.0, min(1.0, y)), max(-1.0, min(1.0, x)))
+        elif now > self.deadline:
             self.dir = (0.0, 0.0)
         y = self.dir[0] * self.speed
         x = self.dir[1] * self.speed * self.a.turn
@@ -580,30 +749,39 @@ class Teleop:
             self.rec.write("rover/cmd", rr.Scalars([y, x]), now)
         self.cmd = (y, x)
 
-    # ---- screen
+    # ---- main loop
 
     def run(self, scr) -> None:
         curses.raw()  # Ctrl+C arrives as a key, so the quit path always stops the rover
         curses.curs_set(0)
         ui = Screen(scr)
-        scr.keypad(True)
+        scr.keypad(False)  # escape sequences are parsed by KeyReader (it also understands the kitty protocol)
         scr.timeout(10)
+        reader = KeyReader()
+        if not self.a.no_kitty:
+            os.write(1, b"\x1b[?u\x1b[c")  # ask for kitty keyboard support (DA after it, so old terminals answer too)
         next_tick = next_draw = time.monotonic()
-        while True:
-            k = scr.getch()
-            now = time.monotonic()
-            while k != -1:
-                if k == curses.KEY_RESIZE:
-                    scr.clear()
-                elif not self.key(k, now):
-                    return
+        try:
+            while True:
                 k = scr.getch()
-            if now >= next_tick:
-                self.tick(now)
-                next_tick = now + 1 / self.a.rate
-            if now >= next_draw:
-                ui.draw(self)
-                next_draw = now + 0.1
+                while k != -1:
+                    if k == curses.KEY_RESIZE:
+                        scr.clear()
+                    elif 0 <= k < 256:
+                        reader.feed(k)
+                    k = scr.getch()
+                now = time.monotonic()
+                for name, ev in reader.events(now):
+                    if not self.key(name, ev, now):
+                        return
+                if now >= next_tick:
+                    self.tick(now)
+                    next_tick = now + 1 / self.a.rate
+                if now >= next_draw:
+                    ui.draw(self)
+                    next_draw = now + 0.1
+        finally:
+            self.disable_kitty()
 
 
 class Screen:
@@ -790,7 +968,9 @@ class Screen:
             self.put(y + 4, x + 19, "drives while a key is held", c["grey"])
 
         # key pad, lit for the direction being driven
-        active = next((ch for ch, d in PAD_DIRS.items() if d == t.dir and d != (0.0, 0.0)), None)
+        sy = (t.dir[0] > 0) - (t.dir[0] < 0)
+        sx = (t.dir[1] > 0) - (t.dir[1] < 0)
+        active = PAD_DIRS.get((sy, sx))
         for r, row in enumerate(("qwe", "asd", "zxc")):
             for col, ch in enumerate(row):
                 yy, xx = y + 5 + r, x + 4 + col * 5
@@ -803,6 +983,13 @@ class Screen:
         hint = ["arrows work too", "space = stop", "x = E-STOP"]
         for i, s in enumerate(hint):
             self.put(y + 5 + i, x + 22, s, c["grey"])
+        self.put(y + 8, x + 2, "input    ", c["grey"])
+        if t.kitty:
+            self.put(y + 8, x + 12, "● key press + release", c["green"])
+            self.put(y + 8, x + 34, "w+a / w+d arc", c["grey"])
+        else:
+            self.put(y + 8, x + 12, "◐ auto-repeat", c["yellow"])
+            self.put(y + 8, x + 26, f"release after {t.release_timeout():.2f} s", c["grey"])
 
     def camera_panel(self, t, y, x, h, w):
         c = self.c
@@ -880,8 +1067,8 @@ class Screen:
             self.put(y + 1 + i, x + 11, msg[: w - 13], col)
 
 
-PAD_DIRS = {"w": (1, 0), "s": (-1, 0), "a": (0, -1), "d": (0, 1),
-            "q": (1, -0.5), "e": (1, 0.5), "z": (-1, -0.5), "c": (-1, 0.5)}
+PAD_DIRS = {(1, 0): "w", (-1, 0): "s", (0, -1): "a", (0, 1): "d",
+            (1, -1): "q", (1, 1): "e", (-1, -1): "z", (-1, 1): "c"}  # sign of (throttle, turn) -> key
 
 
 def main() -> None:
@@ -895,11 +1082,18 @@ def main() -> None:
     ap.add_argument("--hold-first", type=float, default=0.55,
                     help="s a key press drives before key auto-repeat must take over (default 0.55)")
     ap.add_argument("--hold-repeat", type=float, default=0.15,
-                    help="s after the last auto-repeat before stopping (default 0.15)")
+                    help="s after the last auto-repeat before stopping, at least (default 0.15; it adapts upward "
+                         "to the slowest repeats seen, up to --hold-max)")
+    ap.add_argument("--hold-max", type=float, default=0.5,
+                    help="s, upper limit of that adaptive release time (default 0.5)")
+    ap.add_argument("--hold-safety", type=float, default=1.0,
+                    help="s, with real key releases: drop a key that sent no event for this long (default 1.0)")
+    ap.add_argument("--no-kitty", action="store_true",
+                    help="don't use the kitty keyboard protocol even if the terminal supports it")
     ap.add_argument("--out", default="~/ugv_recordings", help="folder for .rrd files")
     ap.add_argument("--record", action="store_true", help="start recording immediately")
     ap.add_argument("--no-camera", action="store_true", help="no OAK-D: drive and record telemetry only")
-    ap.add_argument("--fps", type=float, default=15, help="camera frame rate (default 15)")
+    ap.add_argument("--fps", type=float, default=24, help="camera frame rate (default 24)")
     ap.add_argument("--jpeg", type=int, default=90, help="JPEG quality for colour and mono (0 = raw; default 90)")
     ap.add_argument("--lossless", action="store_true", help="save the mono stereo pair raw (for VSLAM); much larger")
     ap.add_argument("--no-depth", action="store_true", help="don't compute or save stereo depth")
