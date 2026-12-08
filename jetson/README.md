@@ -1,0 +1,93 @@
+# Jetson teleop + recorder
+
+`teleop.py` drives the rover from a terminal on the Jetson (directly or over SSH) and saves what the robot sees to a
+[Rerun](https://rerun.io) `.rrd` file. The Glyph controller is plugged into the Jetson's USB, and so is the OAK-D.
+Nothing is streamed. Driving and recording are separate: start and stop a recording with `r` at any time, whether
+the rover is moving or not, and drive with or without a recording running.
+
+```
+  UGV TELEOP   22:19:43                                                                         ● REC 00:02
+╭─ ROVER ─────────────────────────────────────╮╭─ DRIVE ─────────────────────────────────────────────╮
+│ link  ● /dev/ttyACM0   20 Hz                ││ throttle ▕            ┃████████    ▏ +0.70          │
+│ state  ARMED  driver usb  · allowed any     ││ turn     ▕            ┃████        ▏ +0.35          │
+│ batt  ▰▰▰▰▰▰▰▱▱▱  71%  11.80 V    3.2 A     ││ speed     ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱   70%           │
+│ imu   hdg  57.5°  roll  +0.5°  pitch  -1.2° ││ mode       HOLD  drives while a key is held         │
+│ motor  duty                amps  state      ││    q    w    E      arrows work too                 │
+│ M1        │██████ +1.00    5.2  run         ││    a    s    d      space = stop                    │
+   ...  camera, recording, keys and log panels below
+```
+
+## Setup (once, on the Jetson)
+
+```bash
+cd jetson
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+sudo usermod -aG dialout $USER     # serial port access; log out and in again
+# OAK-D udev rule (same as camera/README.md)
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666"' | sudo tee /etc/udev/rules.d/80-movidius.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+If the port keeps disappearing right after you plug the Glyph in, ModemManager may be probing it:
+`sudo systemctl disable --now ModemManager`.
+
+## Run
+
+```bash
+python teleop.py                     # finds the Glyph (Espressif USB id) and the OAK-D
+python teleop.py --record            # start a recording straight away
+python teleop.py --no-camera         # drive only (and record telemetry)
+python teleop.py --port /dev/ttyTHS1 --tel-hz 5    # over the J6 UART instead of USB
+```
+
+The terminal must be at least 84 x 30. The board starts disarmed: press `g` to arm.
+
+| Keys | |
+|---|---|
+| `w a s d` / arrows | drive while held. `q e` forward arcs, `z c` backward arcs |
+| `space` | stop (stays armed) |
+| `g` / `b` / `x` | arm / disarm / emergency stop (`g` also clears an e-stop) |
+| `1`-`9`, `0` | speed 10 %-90 %, 100 %. `-` `=` step it by 5 % |
+| `l` | latch mode: a drive key keeps driving until `space` or another key |
+| `r` | start / stop a recording. Each start makes a new file |
+| `m` | drop a numbered marker into the recording's log |
+| `Ctrl+C` | quit. Stops and disarms the rover, and closes the recording properly |
+
+**How "hold" works in a terminal.** Terminals only report key presses, not releases. A held key auto-repeats, so the
+rover drives while repeats keep arriving and stops 0.15 s after they end. A single tap drives for 0.55 s, which
+bridges the keyboard's delay before auto-repeat starts. If your keyboard's repeat delay is longer, raise
+`--hold-first`. Over a laggy SSH link, use latch mode (`l`). Whatever happens to the terminal, the board stops by itself
+if no command arrives for 0.5 s (`ctrl.timeout`).
+
+## Recordings
+
+Files go to `~/ugv_recordings/teleop_YYYYmmdd_HHMMSS.rrd` (`--out` to change). Open them with `rerun FILE.rrd`. Everything
+is on one wall-clock timeline, `time`. The camera's timestamps are the OAK's host-synced ones, so frames line up with the
+rover telemetry.
+
+| Entity | What |
+|---|---|
+| `world/rover` | orientation from the board's BNO055; the camera sits on it (`--cam-xyz` sets where) |
+| `world/rover/camera/rgb`, `.../depth` | colour (JPEG) and depth aligned to it (16-bit mm, shown as a point cloud in 3D) |
+| `stereo/left`, `stereo/right` | the mono pair, with their pinholes. JPEG by default, raw with `--lossless` |
+| `oak/imu/accel`, `oak/imu/gyro` | the OAK's IMU at 200 Hz, if it has one |
+| `rover/cmd` | throttle and turn sent |
+| `rover/motors/{target,duty,amps}` | per motor |
+| `rover/imu/*`, `rover/power/*`, `rover/state` | BNO055, INA226, armed / e-stop / failsafe |
+| `log` | board log, acks, keys (arm, stop...), markers |
+| `calibration` | the OAK's full calibration as JSON, for stereo / VSLAM work later |
+
+Size at the defaults (15 fps, JPEG 90, depth on) is about 5-10 MB/s, mostly depth. `--no-depth` makes it much smaller.
+`--lossless` makes it much bigger. The Recording panel shows the live size and rate. Other options: `--fps`, `--jpeg`
+(0 = raw), `--preset ROBOTICS`, `--speed`, `--turn`. `python teleop.py -h` lists them all.
+
+## Notes
+
+- The camera always runs, so you can see its frame rate. It only encodes and saves frames while recording. If it's
+  unplugged or busy (another program has it), the script retries every 3 s, and driving is not affected.
+- The serial port reconnects on its own if the Glyph resets or is unplugged.
+- The port is opened with DTR on and RTS off: on the ESP32-S3's USB-Serial/JTAG, RTS with DTR off resets the chip.
+- Tested against a simulated board (drive, arm, e-stop, record, markers, quit). Not yet run on the real rover or with
+  a real OAK.

@@ -284,6 +284,12 @@ The same JSON protocol works over Wi-Fi, USB and a UART on J6, and J6's CAN pins
 I2C slave. It joins `HomeHub` by default and hosts its own `Tink` network when it can't. See
 [`firmware/README.md`](firmware/README.md).
 
+## Jetson teleop
+
+[`jetson/teleop.py`](jetson/README.md) drives the rover from a terminal on the Jetson (the Glyph on USB) and records
+the OAK-D's colour, depth and stereo pair together with the rover's telemetry to a Rerun `.rrd` file. Recording starts
+and stops with a key, separately from driving. See [`jetson/README.md`](jetson/README.md).
+
 ## Simulation
 
 [`simulation/`](simulation/README.md) is an Isaac Sim 6.2 simulation of the UGV in a procedural city. The robot
