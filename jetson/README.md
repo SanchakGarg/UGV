@@ -42,7 +42,7 @@ python teleop.py --no-camera         # drive only (and record telemetry)
 python teleop.py --port /dev/ttyTHS1 --tel-hz 5    # over the J6 UART instead of USB
 ```
 
-The terminal must be at least 84 x 30. The board starts disarmed: press `g` to arm.
+The terminal must be at least 84 x 31. The board starts disarmed: press `g` to arm.
 
 | Keys | |
 |---|---|
@@ -64,10 +64,22 @@ The terminal must be at least 84 x 30. The board starts disarmed: press `g` to a
 - **◐ auto-repeat:** other terminals (GNOME Terminal, macOS Terminal, tmux, the Linux console) only send key presses.
   A held key auto-repeats, and the rover drives while repeats keep arriving. The script learns how repeats really
   arrive and waits for the slowest recent gap, so lag over SSH or Wi-Fi doesn't break the motion. It waits from
-  0.15 s to 0.5 s (`--hold-repeat`, `--hold-max`), and the panel shows the current value. A single tap drives for about
+  0.15 s to 0.7 s (`--hold-repeat`, `--hold-max`), and the panel shows the current value. A single tap drives for about
   the keyboard's repeat delay. If you want driving to be exact, use one of the terminals above.
 
 Either way, the board stops by itself if no command arrives for 0.5 s (`ctrl.timeout`).
+
+**If driving stutters,** the Drive panel's *health* line shows which part is at fault:
+
+| Shows | Means | Fix |
+|---|---|---|
+| `key stalls` going up, with a *Key repeats paused ... ms* line in the log | key repeats from the terminal arrive late (SSH or Wi-Fi lag). The rover stops until they resume | a terminal with key releases (above), wired network or Jetson Wi-Fi power saving off (`sudo iw dev wlan0 set power_save off`), `--hold-max 1.0`, or latch mode (`l`) |
+| `gap` above ~150 ms, or `cmd/s` well under 20 | the Jetson is too busy to send commands on time | lower `--fps`, `--no-depth`, close other programs |
+| `failsafe` going up while `gap` stays small | commands reach the board late or not at all | check the USB cable / hub; flash the latest firmware |
+
+Driving runs on its own thread, and recordings are written from a queue. A slow disk can't hold up driving: at worst
+camera frames are dropped, and the Recording panel shows how many.
+
 
 ## Recordings
 

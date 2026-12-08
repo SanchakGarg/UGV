@@ -33,6 +33,7 @@ import curses
 import json
 import locale
 import os
+import queue
 import signal
 import threading
 import time
@@ -95,22 +96,32 @@ def blueprint() -> rrb.Blueprint:
 
 
 class Recorder:
-    """One .rrd file per start/stop. Thread-safe: the serial and camera threads log into it."""
+    """One .rrd file per start/stop.
+
+    Every thread hands its data to a queue and moves on; one writer thread puts it in the file. So a slow disk can
+    never hold up the drive loop or the serial link: if the queue fills, samples are dropped (and counted)."""
+
+    QUEUE = 400  # items; at 24 fps that's a few seconds of camera frames
 
     def __init__(self, outdir: str, log: Log):
         self.outdir = os.path.expanduser(outdir)
         self.log = log
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # guards self.rec, held only by the writer thread and start/stop/set_static
+        self.q = queue.Queue(maxsize=self.QUEUE)
         self.rec = None
+        self.recording = False   # producers check this before doing any work
+        self.saving = False      # the last recording is still being written out
         self.path = None
         self.started = 0.0
         self.markers = 0
         self.errors = 0
+        self.dropped = 0
         self.static = {}  # path -> archetype, written at the start of every recording
+        threading.Thread(target=self._writer, daemon=True, name="recorder").start()
 
     @property
     def active(self) -> bool:
-        return self.rec is not None
+        return self.recording
 
     def set_static(self, path: str, obj) -> None:
         with self.lock:
@@ -119,53 +130,81 @@ class Recorder:
                 self.rec.log(path, obj, static=True)
 
     def start(self) -> None:
+        if self.recording:
+            return
+        if self.saving:
+            self.log("Still saving the last recording, try again in a moment", "w")
+            return
         with self.lock:
-            if self.rec is not None:
-                return
             os.makedirs(self.outdir, exist_ok=True)
             self.path = os.path.join(self.outdir, datetime.now().strftime("teleop_%Y%m%d_%H%M%S.rrd"))
             rec = rr.RecordingStream("ugv_teleop")
             rec.save(self.path, default_blueprint=blueprint())
             for path, obj in self.static.items():
                 rec.log(path, obj, static=True)
-            self.rec, self.started, self.markers = rec, time.monotonic(), 0
+            self.rec, self.started, self.markers, self.dropped, self.errors = rec, time.monotonic(), 0, 0, 0
+        self.recording = True
         self.log(f"Recording to {self.path}")
 
-    def stop(self) -> None:
-        with self.lock:
-            rec, self.rec = self.rec, None
-        if rec is None:
+    def stop(self, wait: bool = True) -> None:
+        """Stop taking data, write out what's queued, close the file. wait=False returns at once (the UI)."""
+        if not self.recording:
             return
-        try:
-            rec.flush()
-        except Exception:
-            pass
-        try:
-            rec.disconnect()  # closes the file sink
-        except Exception:
-            pass
-        size = os.path.getsize(self.path) / 1e6 if os.path.exists(self.path) else 0
-        self.log(f"Saved {self.path} ({size:.0f} MB, {time.monotonic() - self.started:.0f} s)")
+        self.recording = False
+        self.saving = True
+        done = threading.Event()
+        self.q.put(("__close__", done, None))  # behind everything already queued
+        if wait:
+            done.wait(60)
+        else:
+            threading.Thread(target=done.wait, args=(60,), daemon=True).start()
 
     def toggle(self) -> None:
-        self.stop() if self.active else self.start()
+        self.stop(wait=False) if self.recording else self.start()
 
     def marker(self) -> None:
-        if not self.active:
+        if not self.recording:
             self.log("Not recording: marker not saved", "w")
             return
         self.markers += 1
         self.log(f"MARKER {self.markers}")
 
-    def write(self, path: str, obj, t_mono: float) -> None:
-        with self.lock:
-            if self.rec is None:
-                return
-            try:
-                self.rec.set_time("time", timestamp=t_mono + WALL_OFFSET)
-                self.rec.log(path, obj)
-            except Exception as e:  # never let a bad sample take a thread down
-                self.errors += 1
+    def write(self, path: str, obj, t_mono: float, block: bool = False) -> None:
+        """Queue one sample. block=True (camera thread only) waits for room instead of dropping."""
+        if not self.recording:
+            return
+        try:
+            self.q.put((path, obj, t_mono), block=block, timeout=1.0 if block else None)
+        except queue.Full:
+            self.dropped += 1
+
+    def _writer(self) -> None:
+        while True:
+            path, obj, t = self.q.get()
+            if path == "__close__":
+                with self.lock:
+                    rec, self.rec = self.rec, None
+                if rec is not None:
+                    for close in (rec.flush, rec.disconnect):  # disconnect closes the file sink
+                        try:
+                            close()
+                        except Exception:
+                            pass
+                    size = os.path.getsize(self.path) / 1e6 if os.path.exists(self.path) else 0
+                    extra = f", {self.dropped} samples dropped (disk too slow?)" if self.dropped else ""
+                    self.saving = False
+                    self.log(f"Saved {self.path} ({size:.0f} MB, {time.monotonic() - self.started:.0f} s{extra})")
+                self.saving = False
+                obj.set()
+                continue
+            with self.lock:
+                if self.rec is None:
+                    continue
+                try:
+                    self.rec.set_time("time", timestamp=t + WALL_OFFSET)
+                    self.rec.log(path, obj)
+                except Exception:  # never let a bad sample take the writer down
+                    self.errors += 1
 
 
 # --------------------------------------------------------------------------------------------- rover link
@@ -459,13 +498,14 @@ class Camera:
                     got = True; counts["rgb"] += 1
                     if rec:
                         img = rr.Image(f.getCvFrame(), color_model="BGR")
-                        self.rec.write("world/rover/camera/rgb", img.compress(jpeg_quality=q) if q else img, self._ts(f))
+                        self.rec.write("world/rover/camera/rgb", img.compress(jpeg_quality=q) if q else img,
+                                       self._ts(f), block=True)
                 if "depth" in queues and (f := queues["depth"].tryGet()) is not None:
                     got = True; counts["depth"] += 1
                     if rec:
                         self.rec.write("world/rover/camera/depth",
                                      rr.DepthImage(f.getFrame(), meter=1000.0, colormap="turbo",
-                                                   depth_range=[200, 8000]), self._ts(f))
+                                                   depth_range=[200, 8000]), self._ts(f), block=True)
                 for side in ("left", "right"):
                     if (f := queues[side].tryGet()) is not None:
                         got = True; counts[side] += 1
@@ -474,7 +514,7 @@ class Camera:
                             img = rr.Image(arr, color_model="L" if arr.ndim == 2 else "BGR")
                             if q and not a.lossless:
                                 img = img.compress(jpeg_quality=q)
-                            self.rec.write(f"stereo/{side}", img, self._ts(f))
+                            self.rec.write(f"stereo/{side}", img, self._ts(f), block=True)
                 if "imu" in queues:
                     for msg in queues["imu"].tryGetAll():
                         got = True
@@ -621,6 +661,18 @@ class Teleop:
         self.awaiting_first_repeat = False
         self.gaps = collections.deque(maxlen=400)   # time between repeats of a held key (~10 s of holding)
         self.delays = collections.deque(maxlen=20)  # time from a press to its first repeat
+        # The drive loop runs on its own thread; this lock keeps key handling and it from interleaving.
+        self.dlock = threading.Lock()
+        self.running = True
+        # Diagnostics, shown on the Drive panel: which part stutters, if anything does
+        self.last_send = 0.0
+        self.was_sending = False
+        self.send_gaps = collections.deque()  # (time, gap between drive commands) while driving, last 5 s
+        self.sends, self.send_rate, self.rate_t = 0, 0.0, time.monotonic()
+        self.key_stalls = 0      # auto-repeats paused long enough that the rover stopped
+        self.fs_events = 0       # board failsafe tripped while we were driving
+        self.prev_fs = False
+        self.last_warn = 0.0
 
     # ---- auto-repeat timing
 
@@ -642,6 +694,10 @@ class Teleop:
     def _repeat_drive(self, name: str, now: float) -> None:
         gap = now - self.last_key_t
         if name == self.last_key and gap < 1.0:
+            if now > self.deadline:  # the rover had already stopped: the key repeats paused too long
+                self.key_stalls += 1
+                self._warn(now, f"Key repeats paused {gap * 1000:.0f} ms: the rover stopped briefly "
+                                "(terminal / SSH lag; see the input line)")
             if self.awaiting_first_repeat:
                 self.delays.append(gap)
                 self.awaiting_first_repeat = False
@@ -653,6 +709,14 @@ class Teleop:
             self.deadline = now + self.first_hold()
         self.dir = DRIVE[name]
         self.last_key, self.last_key_t = name, now
+
+    def _warn(self, now: float, msg: str) -> None:
+        if now - self.last_warn > 2.0:  # at most one every 2 s
+            self.last_warn = now
+            self.log(msg, "w")
+
+    def worst_gap(self) -> float:
+        return max((g for _, g in self.send_gaps), default=0.0)
 
     # ---- keys
 
@@ -744,8 +808,25 @@ class Teleop:
         x = self.dir[1] * self.speed * self.a.turn
         if y or x:
             self.moving_until = now + 0.3
+        sent = False
         if now <= self.moving_until:
-            self.rover.send({"t": "drive", "y": round(y, 3), "x": round(x, 3)})
+            sent = self.rover.send({"t": "drive", "y": round(y, 3), "x": round(x, 3)})
+            if sent:
+                if self.was_sending:  # only gaps inside a stream of commands, not pauses between drives
+                    self.send_gaps.append((now, now - self.last_send))
+                self.last_send = now
+                self.sends += 1
+        self.was_sending = sent
+        while self.send_gaps and now - self.send_gaps[0][0] > 5.0:
+            self.send_gaps.popleft()
+        if now - self.rate_t >= 1.0:
+            self.send_rate, self.sends, self.rate_t = self.sends / (now - self.rate_t), 0, now
+        tel = self.rover.tel
+        fs = bool(tel and tel.get("fs"))
+        if fs and not self.prev_fs and now - self.last_send < 0.3:  # tripped although we are sending
+            self.fs_events += 1
+            self._warn(now, f"Board failsafe tripped while driving (worst command gap {self.worst_gap() * 1000:.0f} ms)")
+        self.prev_fs = fs
         if (y, x) != self.cmd or self.rec.active:
             self.rec.write("rover/cmd", rr.Scalars([y, x]), now)
         self.cmd = (y, x)
@@ -761,7 +842,9 @@ class Teleop:
         reader = KeyReader()
         if not self.a.no_kitty:
             os.write(1, b"\x1b[?u\x1b[c")  # ask for kitty keyboard support (DA after it, so old terminals answer too)
-        next_tick = next_draw = time.monotonic()
+        self.drive_thread = threading.Thread(target=self._drive_loop, daemon=True, name="drive")
+        self.drive_thread.start()
+        next_draw = time.monotonic()
         try:
             while True:
                 k = scr.getch()
@@ -773,22 +856,35 @@ class Teleop:
                     k = scr.getch()
                 now = time.monotonic()
                 for name, ev in reader.events(now):
-                    if not self.key(name, ev, now):
+                    with self.dlock:
+                        ok = self.key(name, ev, now)
+                    if not ok:
                         return
-                if now >= next_tick:
-                    self.tick(now)
-                    next_tick = now + 1 / self.a.rate
                 if now >= next_draw:
                     ui.draw(self)
                     next_draw = now + 0.1
         finally:
+            self.running = False
             self.disable_kitty()
+
+    def _drive_loop(self) -> None:
+        """Drive commands at a steady rate, whatever the screen, the keys or the recording are doing."""
+        period = 1 / self.a.rate
+        nxt = time.monotonic()
+        while self.running:
+            now = time.monotonic()
+            with self.dlock:
+                self.tick(now)
+            nxt += period
+            if nxt < now:  # fell behind (machine busy): don't burst to catch up
+                nxt = now + period
+            time.sleep(max(0.0, nxt - time.monotonic()))
 
 
 class Screen:
     """The curses dashboard: rover, drive, camera and recording panels, the keys, and the log."""
 
-    MIN_W, MIN_H = 84, 30
+    MIN_W, MIN_H = 84, 31
 
     def __init__(self, scr):
         self.scr = scr
@@ -868,9 +964,9 @@ class Screen:
         lw = (W - 1) // 2
         rw = W - 1 - lw
         y = 1
-        self.rover_panel(t, y, 0, 10, lw)
-        self.drive_panel(t, y, lw, 10, rw)
-        y += 10
+        self.rover_panel(t, y, 0, 11, lw)
+        self.drive_panel(t, y, lw, 11, rw)
+        y += 11
         self.camera_panel(t, y, 0, 7, lw)
         self.record_panel(t, y, lw, 7, rw)
         y += 7
@@ -991,6 +1087,18 @@ class Screen:
         else:
             self.put(y + 8, x + 12, "◐ auto-repeat", c["yellow"])
             self.put(y + 8, x + 26, f"release after {t.release_timeout():.2f} s", c["grey"])
+        # what stutters, if anything: keys arriving late, commands sent late, or the board timing out
+        gap = t.worst_gap() * 1000
+        self.put(y + 9, x + 2, "health   ", c["grey"])
+        cells = [(f"{t.send_rate:2.0f} cmd/s", c["green"] if t.send_rate == 0 or t.send_rate > 0.8 * t.a.rate
+                  else c["yellow"]),
+                 (f"gap {gap:3.0f} ms", c["green"] if gap < 120 else c["yellow"] if gap < 300 else c["red"]),
+                 (f"key stalls {t.key_stalls}", c["green"] if not t.key_stalls else c["yellow"]),
+                 (f"failsafe {t.fs_events}", c["green"] if not t.fs_events else c["red"])]
+        xx = x + 12
+        for text, col in cells:
+            self.put(y + 9, xx, text, col)
+            xx += len(text) + 2
 
     def camera_panel(self, t, y, x, h, w):
         c = self.c
@@ -1033,9 +1141,14 @@ class Screen:
             self.put(y + 2, x + 8, os.path.basename(rec.path))
             self.put(y + 3, x + 2, "marks ", c["grey"])
             self.put(y + 3, x + 8, str(rec.markers))
+            q = rec.q.qsize()
+            self.put(y + 4, x + 2, "queue ", c["grey"])
+            self.put(y + 4, x + 8, f"{q}/{rec.QUEUE}" + (f"   dropped {rec.dropped}" if rec.dropped else ""),
+                     c["red"] if rec.dropped else c["yellow"] if q > rec.QUEUE // 2 else c["grey"])
             self.put(y + 5, x + 2, "r stop & save    m drop a marker", c["grey"])
         else:
-            self.put(y + 1, x + 2, "○ not recording", c["grey"] | curses.A_BOLD)
+            self.put(y + 1, x + 2, "◌ saving…" if rec.saving else "○ not recording",
+                     c["yellow"] if rec.saving else c["grey"] | curses.A_BOLD)
             self.put(y + 2, x + 2, "folder ", c["grey"])
             self.put(y + 2, x + 9, rec.outdir[: w - 11])
             if rec.path:
@@ -1085,8 +1198,8 @@ def main() -> None:
     ap.add_argument("--hold-repeat", type=float, default=0.15,
                     help="s after the last auto-repeat before stopping, at least (default 0.15; it adapts upward "
                          "to the slowest repeats seen, up to --hold-max)")
-    ap.add_argument("--hold-max", type=float, default=0.5,
-                    help="s, upper limit of that adaptive release time (default 0.5)")
+    ap.add_argument("--hold-max", type=float, default=0.7,
+                    help="s, upper limit of that adaptive release time (default 0.7)")
     ap.add_argument("--hold-safety", type=float, default=1.0,
                     help="s, with real key releases: drop a key that sent no event for this long (default 1.0)")
     ap.add_argument("--no-kitty", action="store_true",
@@ -1132,6 +1245,9 @@ def main() -> None:
     finally:
         for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)  # nothing may interrupt the shutdown below
+        tele.running = False
+        if getattr(tele, "drive_thread", None) is not None:
+            tele.drive_thread.join(0.5)  # so no drive command can follow the stop below
         for _ in range(3):  # stop and disarm before anything else
             rover.send({"t": "stop"})
         rover.send({"t": "disarm"})
