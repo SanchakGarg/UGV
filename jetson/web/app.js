@@ -156,12 +156,17 @@ function renderRecBadge() {
     b.textContent = `● REC ${mmss(st.rec.secs)}`;
   } else {
     b.className = "rec-badge off";
-    b.textContent = st.rec.saving ? "◌ SAVING…" : "○ NOT RECORDING";
+    b.textContent = st.rec.saving ? "◌ saving…" : "○ not recording";
   }
 }
 
+let wasBusy = null;
+
 function render() {
   renderRecBadge();
+  renderMascot();
+  const busy = st.rec.active || st.rec.saving;
+  if (busy !== wasBusy) { wasBusy = busy; loadFiles(); } // a recording started or finished saving
   renderRover();
   renderDrive();
   renderCamera();
@@ -243,7 +248,7 @@ function renderDrive() {
     `<span class="${rttCls}">link ${rtt == null ? "–" : rtt.toFixed(0) + " ms"}</span>`;
 
   const recBtn = $("btnRec");
-  recBtn.textContent = st.rec.active ? "r · stop & save" : "r · start recording";
+  recBtn.innerHTML = st.rec.active ? "■ stop &amp; save <kbd>r</kbd>" : "● start recording <kbd>r</kbd>";
   recBtn.classList.toggle("on", st.rec.active);
 }
 
@@ -297,4 +302,69 @@ function renderLog(items) {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
+// ------------------------------------------------------------------ mascot
+
+function renderMascot() {
+  const m = $("mascot"), t = st.rover.tel;
+  m.classList.toggle("driving", st.drive.cmd[0] !== 0 || st.drive.cmd[1] !== 0);
+  m.classList.toggle("reverse", st.drive.cmd[0] < 0);
+  m.classList.toggle("recording", st.rec.active);
+  m.classList.toggle("estop", !!(t && t.es));
+}
+
+// ------------------------------------------------------------------ recordings list
+
+const bytes = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
+const dur = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`
+  : s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+
+function when(iso) {
+  const d = new Date(iso), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((day - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  const date = diff === 0 ? "Today" : diff === 1 ? "Yesterday"
+    : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  return `${date}, ${time}`;
+}
+
+async function loadFiles() {
+  try {
+    const r = await fetch("/api/recordings", { cache: "no-store" });
+    renderFiles(await r.json());
+  } catch (e) {
+    $("filesSummary").textContent = "couldn't load the list";
+  }
+}
+setInterval(loadFiles, 5000);
+
+function renderFiles(data) {
+  const items = data.items;
+  const total = items.reduce((a, i) => a + i.bytes, 0);
+  $("filesSummary").textContent = items.length
+    ? `${items.length} recording${items.length === 1 ? "" : "s"} · ${bytes(total)} · ${data.dir}`
+    : data.dir;
+  if (data.disk) {
+    const used = 1 - data.disk.free / data.disk.total;
+    const col = used < 0.8 ? "var(--mint)" : used < 0.95 ? "var(--butter)" : "var(--red)";
+    $("disk").innerHTML = `<span class="gauge" id="diskGauge"></span> ${bytes(data.disk.free)} free`;
+    gauge($("diskGauge"), used, 10, col);
+  }
+  const box = $("files");
+  if (!items.length) {
+    box.innerHTML = `<div class="empty"><span class="big">🎞️</span>No recordings yet. Press <kbd>r</kbd> to make one!</div>`;
+    return;
+  }
+  box.innerHTML = items.map((i) => `
+    <div class="file${i.busy ? " busy" : ""}">
+      <span class="ico">${i.busy ? "🔴" : "📼"}</span>
+      <span class="info"><div class="when">${when(i.start)}</div>
+        <div class="meta">${i.busy ? "recording now…" : dur(i.secs)} · ${esc(i.name)}</div></span>
+      <span class="size">${bytes(i.bytes)}</span>
+      ${i.busy ? `<span class="dl off">recording…</span>`
+        : `<a class="dl" href="/recordings/${encodeURIComponent(i.name)}" download>⬇ download</a>`}
+    </div>`).join("");
+}
+
+loadFiles();
 connect();

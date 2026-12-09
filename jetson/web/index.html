@@ -4,117 +4,144 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>UGV teleop</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='14' width='48' height='30' rx='12' fill='%23ff8fab'/%3E%3Ccircle cx='24' cy='29' r='5' fill='%23fff'/%3E%3Ccircle cx='40' cy='29' r='5' fill='%23fff'/%3E%3Ccircle cx='24' cy='30' r='2.5' fill='%23333'/%3E%3Ccircle cx='40' cy='30' r='2.5' fill='%23333'/%3E%3Ccircle cx='18' cy='50' r='7' fill='%23555'/%3E%3Ccircle cx='46' cy='50' r='7' fill='%23555'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="bar">
-  <span class="brand">UGV TELEOP</span>
-  <span id="clock" class="clock">--:--:--</span>
-  <span id="conn" class="conn">connecting…</span>
+  <div class="mascot" id="mascot" aria-hidden="true">
+    <svg viewBox="0 0 120 86" width="66" height="47">
+      <line x1="60" y1="16" x2="60" y2="5" stroke="#6b5b95" stroke-width="3" stroke-linecap="round"/>
+      <circle class="antenna" cx="60" cy="5" r="5"/>
+      <rect x="14" y="14" width="92" height="48" rx="20" fill="#fff" stroke="#6b5b95" stroke-width="3.5"/>
+      <rect x="26" y="24" width="68" height="26" rx="13" fill="#3a3556"/>
+      <g class="eyes">
+        <ellipse cx="46" cy="37" rx="6" ry="7" fill="#9ff0d4"/>
+        <ellipse cx="74" cy="37" rx="6" ry="7" fill="#9ff0d4"/>
+      </g>
+      <ellipse cx="30" cy="54" rx="6" ry="3.5" fill="#ffb3c7" opacity=".9"/>
+      <ellipse cx="90" cy="54" rx="6" ry="3.5" fill="#ffb3c7" opacity=".9"/>
+      <g class="wheel" style="transform-origin: 30px 72px"><circle cx="30" cy="72" r="12" fill="#6b5b95"/><rect x="28" y="62" width="4" height="20" rx="2" fill="#c9bff0"/></g>
+      <g class="wheel" style="transform-origin: 90px 72px"><circle cx="90" cy="72" r="12" fill="#6b5b95"/><rect x="88" y="62" width="4" height="20" rx="2" fill="#c9bff0"/></g>
+    </svg>
+  </div>
+  <div class="title">
+    <span class="brand">UGV teleop</span>
+    <span class="sub"><span id="clock">--:--:--</span> · <span id="conn">connecting…</span></span>
+  </div>
   <span class="spacer"></span>
-  <span id="recBadge" class="rec-badge off">○ NOT RECORDING</span>
+  <span id="recBadge" class="rec-badge off">○ not recording</span>
 </header>
 
 <main class="grid">
   <div class="col left">
-  <!-- CAMERA -->
-  <section class="panel cam" style="--c: var(--magenta)">
-    <h2>CAMERA</h2>
-    <div class="feed">
-      <img id="feed" alt="">
-      <div id="feedEmpty" class="feed-empty">no camera feed</div>
-      <div class="feed-tags">
-        <span id="feedRec" class="tag rec hidden">● REC 4K</span>
-        <span id="feedRes" class="tag"></span>
+    <!-- CAMERA -->
+    <section class="panel cam" style="--c: var(--lavender)">
+      <h2><span class="emo">📷</span> Camera</h2>
+      <div class="feed">
+        <img id="feed" alt="">
+        <div id="feedEmpty" class="feed-empty"><span>📷</span>no camera feed yet</div>
+        <div class="feed-tags">
+          <span id="feedRec" class="tag rec hidden">● REC 4K</span>
+          <span id="feedRes" class="tag"></span>
+        </div>
       </div>
+      <div class="row"><span class="k">status</span><span id="camStatus" class="v">–</span></div>
+      <div class="row fpsrow">
+        <span class="k">4k</span><span id="fps4k" class="v num">—</span>
+        <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
+        <span class="k">record</span><span id="camRec" class="v dim">–</span>
+      </div>
+    </section>
+
+    <div class="pair">
+      <!-- RECORDING -->
+      <section class="panel rec" style="--c: var(--pink)">
+        <h2><span class="emo">🎬</span> Recording</h2>
+        <div id="recHead" class="row"></div>
+        <div class="row"><span class="k">file</span><span id="recFile" class="v ellip"></span></div>
+        <div class="row"><span class="k">video</span><span id="recVideo" class="v"></span></div>
+        <div class="row"><span class="k">marks</span><span id="recMarks" class="v"></span></div>
+        <div class="row"><span class="k">queue</span><span id="recQueue" class="v"></span></div>
+        <div class="buttons">
+          <button id="btnRec" class="btn rec-btn">● start recording <kbd>r</kbd></button>
+          <button id="btnMark" class="btn">📍 marker <kbd>m</kbd></button>
+        </div>
+      </section>
+
+      <!-- KEYS -->
+      <section class="panel keys" style="--c: var(--butter)">
+        <h2><span class="emo">⌨️</span> Keys</h2>
+        <div class="keylist">
+          <span><kbd>w a s d</kbd><kbd>↑←↓→</kbd> drive</span><span><kbd>q e z c</kbd> arcs</span>
+          <span><kbd>space</kbd> stop</span><span><kbd>l</kbd> hold / latch</span>
+          <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
+          <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
+          <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span>
+        </div>
+      </section>
     </div>
-    <div class="row">
-      <span class="k">status</span><span id="camStatus" class="v">–</span>
-    </div>
-    <div class="row fpsrow">
-      <span class="k">4k</span><span id="fps4k" class="v num">—</span>
-      <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
-      <span class="k">record</span><span id="camRec" class="v dim">–</span>
-    </div>
-  </section>
-  <div class="pair">
-  <!-- RECORDING -->
-  <section class="panel rec" style="--c: var(--red)">
-    <h2>RECORDING</h2>
-    <div id="recHead" class="row"></div>
-    <div class="row"><span class="k">file</span><span id="recFile" class="v ellip"></span></div>
-    <div class="row"><span class="k">video</span><span id="recVideo" class="v"></span></div>
-    <div class="row"><span class="k">marks</span><span id="recMarks" class="v"></span></div>
-    <div class="row"><span class="k">queue</span><span id="recQueue" class="v"></span></div>
-    <div class="buttons">
-      <button id="btnRec" class="btn red">r · start recording</button>
-      <button id="btnMark" class="btn">m · marker</button>
-    </div>
-  </section>
-  <!-- KEYS -->
-  <section class="panel keys" style="--c: var(--yellow)">
-    <h2>KEYS</h2>
-    <div class="keylist">
-      <span><kbd>w a s d ↑←↓→</kbd> drive</span><span><kbd>q e z c</kbd> arcs</span>
-      <span><kbd>space</kbd> stop</span><span><kbd>l</kbd> hold / latch</span>
-      <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
-      <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
-      <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span>
-    </div>
-  </section>
+
+    <!-- RECORDINGS -->
+    <section class="panel files" style="--c: var(--sky)">
+      <h2><span class="emo">📼</span> Recordings</h2>
+      <div class="files-head">
+        <span id="filesSummary" class="dim">loading…</span>
+        <span class="spacer"></span>
+        <span id="disk" class="disk"></span>
+      </div>
+      <div id="files" class="filelist"></div>
+    </section>
   </div>
-  </div>
+
   <div class="col right">
-  <!-- ROVER -->
-  <section class="panel rover" style="--c: var(--cyan)">
-    <h2>ROVER</h2>
-    <div class="row"><span class="k">link</span><span id="link" class="v"></span></div>
-    <div class="row"><span class="k">state</span><span id="state" class="v"></span></div>
-    <div class="row"><span class="k">batt</span><span id="batt" class="v"></span></div>
-    <div class="row"><span class="k">imu</span><span id="imu" class="v"></span></div>
-    <div class="row head"><span class="k">motor</span><span class="v dim">duty&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;amps&nbsp;&nbsp;state</span></div>
-    <div id="motors"></div>
-  </section>
-  <!-- DRIVE -->
-  <section class="panel drive" style="--c: var(--green)">
-    <h2>DRIVE</h2>
-    <div class="row"><span class="k">throttle</span><span class="sbar" id="barY"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valY" class="v num strong"></span></div>
-    <div class="row"><span class="k">turn</span><span class="sbar" id="barX"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valX" class="v num strong"></span></div>
-    <div class="row"><span class="k">speed</span><span class="gauge" id="speedGauge"></span><span id="speedVal" class="v num strong"></span></div>
-    <div class="row"><span class="k">mode</span><span id="mode" class="v"></span></div>
-    <div class="padwrap">
-      <div class="pad" id="pad">
-        <button data-k="q">q</button><button data-k="w">w</button><button data-k="e">e</button>
-        <button data-k="a">a</button><button data-k="x" class="stop" title="emergency stop">■</button><button data-k="d">d</button>
-        <button data-k="z">z</button><button data-k="s">s</button><button data-k="c">c</button>
+    <!-- ROVER -->
+    <section class="panel rover" style="--c: var(--sky)">
+      <h2><span class="emo">🤖</span> Rover</h2>
+      <div class="row"><span class="k">link</span><span id="link" class="v"></span></div>
+      <div class="row"><span class="k">state</span><span id="state" class="v"></span></div>
+      <div class="row"><span class="k">battery</span><span id="batt" class="v"></span></div>
+      <div class="row"><span class="k">imu</span><span id="imu" class="v"></span></div>
+      <div class="row head"><span class="k">motor</span><span class="v dim mhead">duty<span>amps · state</span></span></div>
+      <div id="motors"></div>
+    </section>
+
+    <!-- DRIVE -->
+    <section class="panel drive" style="--c: var(--mint)">
+      <h2><span class="emo">🕹️</span> Drive</h2>
+      <div class="row"><span class="k">throttle</span><span class="sbar" id="barY"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valY" class="v num strong"></span></div>
+      <div class="row"><span class="k">turn</span><span class="sbar" id="barX"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valX" class="v num strong"></span></div>
+      <div class="row"><span class="k">speed</span><span class="gauge" id="speedGauge"></span><span id="speedVal" class="v num strong"></span></div>
+      <div class="row"><span class="k">mode</span><span id="mode" class="v"></span></div>
+      <div class="padwrap">
+        <div class="pad" id="pad">
+          <button data-k="q">q</button><button data-k="w">w</button><button data-k="e">e</button>
+          <button data-k="a">a</button><button data-k="x" class="stop" title="emergency stop">■</button><button data-k="d">d</button>
+          <button data-k="z">z</button><button data-k="s">s</button><button data-k="c">c</button>
+        </div>
+        <div class="padhint dim">
+          <div>hold keys or press the pad</div>
+          <div>w+a / w+d to arc</div>
+          <div><kbd>space</kbd> stop</div>
+          <div><kbd>x</kbd> E-STOP</div>
+        </div>
       </div>
-      <div class="padhint dim">
-        <div>hold keys or press the pad</div>
-        <div>w+a / w+d arc</div>
-        <div>space = stop</div>
-        <div>x = E-STOP</div>
+      <div class="row"><span class="k">input</span><span class="v"><span class="ok">● key press + release</span> <span class="dim">(browser)</span></span></div>
+      <div class="row"><span class="k">health</span><span id="health" class="v"></span></div>
+      <div class="buttons">
+        <button id="btnArm" class="btn green">✨ arm <kbd>g</kbd></button>
+        <button id="btnDisarm" class="btn">💤 disarm <kbd>b</kbd></button>
+        <button id="btnStop" class="btn">✋ stop <kbd>space</kbd></button>
+        <button id="btnEstop" class="btn red">🛑 E-STOP <kbd>x</kbd></button>
       </div>
-    </div>
-    <div class="row"><span class="k">input</span><span class="v"><span class="ok">● key press + release</span> <span class="dim">(browser)</span></span></div>
-    <div class="row"><span class="k">health</span><span id="health" class="v"></span></div>
-    <div class="buttons">
-      <button id="btnArm" class="btn green">g · arm</button>
-      <button id="btnDisarm" class="btn">b · disarm</button>
-      <button id="btnStop" class="btn">space · stop</button>
-      <button id="btnEstop" class="btn red">x · E-STOP</button>
-    </div>
-  </section>
-  <!-- LOG -->
-  <section class="panel log" style="--c: var(--grey)">
-    <h2>LOG</h2>
-    <div id="log" class="loglines"></div>
-  </section>
+    </section>
+
+    <!-- LOG -->
+    <section class="panel log" style="--c: var(--peach)">
+      <h2><span class="emo">📜</span> Log</h2>
+      <div id="log" class="loglines"></div>
+    </section>
   </div>
-
-
-
-
-
 </main>
 <script src="/static/app.js"></script>
 </body>

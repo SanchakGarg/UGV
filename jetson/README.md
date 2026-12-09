@@ -39,8 +39,18 @@ python teleop_web.py --no-camera     # drive only
   another.
 - **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK) and all
   the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
+  and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
+  becomes downloadable once it's saved.
+- **If the OAK crashes** (X_LINK_ERROR, "Device … has crashed"), the script restarts it with lighter settings, one
+  step at a time, and the Log says which: a 720p view, then 15 fps, then a 1080p recording. If the camera
+  reconnects but sends nothing for 4 s, it's restarted as well. Driving and the page carry on throughout.
 - Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
   `--bitrate 20000` (kbit/s), `--fps 24`, `--http-port 8000`.
+- **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
+  Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
+  that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
+  (`sudo ufw allow 8000/tcp` if `sudo ufw status` says active).
 - The OAK on **USB 2** still works, because only compressed video crosses the cable. USB 3 gives more headroom.
 
 Tested on a Mac with a simulated board and a software camera. That camera made real 4K H.264 and 1080p JPEG at

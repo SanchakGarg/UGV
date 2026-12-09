@@ -24,9 +24,14 @@ import asyncio
 import collections
 import json
 import os
+import re
+import shutil
 import signal
+import socket
+import subprocess
 import threading
 import time
+from datetime import datetime
 
 import rerun as rr
 import rerun.blueprint as rrb
@@ -114,6 +119,8 @@ class Camera:
         self.count_t = time.monotonic()
         self.running = True
         self.clock_offset = None
+        self.profile = None       # the settings in use (see profiles())
+        self.frames_seen = 0
         # recording state, only touched by the camera thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
@@ -121,16 +128,44 @@ class Camera:
         rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
         threading.Thread(target=self._run, daemon=True, name="camera").start()
 
+    def profiles(self) -> list:
+        """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
+        a = self.a
+        rec, prev, fps, q = list(a.record_size), list(a.preview_size), a.fps, a.preview_quality
+        small = [min(prev[0], 1280), min(prev[1], 720)]
+        out = [dict(rec=rec, prev=prev, fps=fps, q=q, why="as set")]
+        if small != prev:
+            out.append(dict(rec=rec, prev=small, fps=fps, q=min(q, 70), why="720p view"))
+        if fps > 15:
+            out.append(dict(rec=rec, prev=small, fps=15, q=min(q, 70), why="720p view, 15 fps"))
+        if rec[0] > 1920:
+            out.append(dict(rec=[1920, 1080], prev=small, fps=min(fps, 15), q=min(q, 70),
+                            why="1080p recording, 720p view, 15 fps"))
+        return out
+
     def _run(self):
         last_err = None
+        level = 0
+        self.profile = self.profiles()[0]
         while self.running:
+            ladder = self.profiles()
+            self.profile = ladder[min(level, len(ladder) - 1)]
+            started = time.monotonic()
+            self.frames_seen = 0
             try:
-                self._session()
+                self._session(self.profile)
             except Exception as e:
                 self.status = f"error: {e}"
                 if str(e) != last_err:
                     self.log(f"Camera: {e}", "e")
                     last_err = str(e)
+                # It ran, then failed within a minute: treat as too heavy and step down.
+                if self.frames_seen or "crash" in str(e).lower() or "X_LINK" in str(e):
+                    if time.monotonic() - started < 60 and level < len(ladder) - 1:
+                        level += 1
+                        nxt = ladder[level]
+                        self.log(f"Camera: trying lighter settings ({nxt['why']}): record {nxt['rec'][0]}x"
+                                 f"{nxt['rec'][1]}, view {nxt['prev'][0]}x{nxt['prev'][1]}, {nxt['fps']:g} fps", "w")
             if self.running:
                 time.sleep(3)
 
@@ -172,7 +207,7 @@ class Camera:
 
     # ---- the OAK
 
-    def _session(self):
+    def _session(self, pf: dict):
         import depthai as dai  # here, so --no-camera works without depthai
 
         a = self.a
@@ -184,32 +219,48 @@ class Camera:
             self.log("Camera is on USB 2: use a USB 3 port and cable for 4K at full rate", "w")
         H264 = dai.VideoEncoderProperties.Profile.H264_MAIN
         MJPEG = dai.VideoEncoderProperties.Profile.MJPEG
+        fps = pf["fps"]
         with dai.Pipeline(device) as p:
             cam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
-            rec_out = cam.requestOutput(tuple(a.record_size), dai.ImgFrame.Type.NV12, fps=a.fps)
-            prev_out = cam.requestOutput(tuple(a.preview_size), dai.ImgFrame.Type.NV12, fps=a.fps)
-            venc = p.create(dai.node.VideoEncoder).build(rec_out, frameRate=a.fps, profile=H264,
-                                                         keyframeFrequency=max(1, int(round(a.fps))))
+            # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
+            cam.setRawNumFramesPool(2)
+            cam.setOutputsNumFramesPool(3)
+            rec_out = cam.requestOutput(tuple(pf["rec"]), dai.ImgFrame.Type.NV12, fps=fps)
+            prev_out = cam.requestOutput(tuple(pf["prev"]), dai.ImgFrame.Type.NV12, fps=fps)
+            venc = p.create(dai.node.VideoEncoder).build(rec_out, frameRate=fps, profile=H264,
+                                                         keyframeFrequency=max(1, int(round(fps))))
             venc.setBitrateKbps(a.bitrate)
-            penc = p.create(dai.node.VideoEncoder).build(prev_out, frameRate=a.fps, profile=MJPEG,
-                                                         quality=a.preview_quality)
+            venc.setNumFramesPool(4)
+            venc.setMaxOutputFrameSize(3 * 1024 * 1024)  # a 4K keyframe at 20 Mbit/s is well under 1 MB
+            penc = p.create(dai.node.VideoEncoder).build(prev_out, frameRate=fps, profile=MJPEG, quality=pf["q"])
+            penc.setNumFramesPool(3)
+            penc.setMaxOutputFrameSize(2 * 1024 * 1024)
             # Never block the OAK: the 4K queue holds about a second (the host only copies bytes, so it keeps up);
             # the preview queue holds 2, and only the newest is used.
-            vq = venc.out.createOutputQueue(maxSize=max(8, int(a.fps)), blocking=False)
+            vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)
             pq = penc.out.createOutputQueue(maxSize=2, blocking=False)
             p.start()
             self.status = name
+            self.log(f"Camera: recording {pf['rec'][0]}x{pf['rec'][1]} H.264, view {pf['prev'][0]}x{pf['prev'][1]}, "
+                     f"{fps:g} fps")
+            last_frame = time.monotonic()
             while self.running and p.isRunning():
                 got = False
                 for f in vq.tryGetAll():
                     got = True
+                    self.frames_seen += 1
                     self.on_video(bytes(f.getData()), f.getFrameType() == dai.EncodedFrame.FrameType.I,
                                   f.getTimestamp().total_seconds())
                 frames = pq.tryGetAll()
                 if frames:  # only the newest is worth sending
                     got = True
                     self.on_preview(bytes(frames[-1].getData()))
-                if not got:
+                now = time.monotonic()
+                if got:
+                    last_frame = now
+                elif now - last_frame > 4.0:  # reconnected but silent, or wedged: start over
+                    raise RuntimeError("no frames from the OAK for 4 s (it may have crashed)")
+                else:
                     time.sleep(0.003)
         self.status = "closed"
 
@@ -348,7 +399,9 @@ class App:
                       "drivers": sum(1 for k, _ in d.clients.values() if k)},
             "cam": None if self.cam is None else {
                 "status": self.cam.status, "fps": {k: round(v, 1) for k, v in self.cam.fps.items()},
-                "target": self.a.fps, "rec": self.a.record_size, "prev": self.a.preview_size,
+                "target": (self.cam.profile or {}).get("fps", self.a.fps),
+                "rec": (self.cam.profile or {}).get("rec", self.a.record_size),
+                "prev": (self.cam.profile or {}).get("prev", self.a.preview_size),
                 "kbps": self.a.bitrate},
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
@@ -452,6 +505,53 @@ class App:
             pass
         return resp
 
+    # ---- recordings: list and download
+
+    REC_NAME = re.compile(r"^teleop_(\d{8}_\d{6})\.rrd$")  # the only names served: no paths, no other files
+
+    def recordings(self) -> dict:
+        d, rec = self.rec.outdir, self.rec
+        items = []
+        try:
+            names = os.listdir(d)
+        except FileNotFoundError:
+            names = []
+        for name in names:
+            m = self.REC_NAME.match(name)
+            if not m:
+                continue
+            path = os.path.join(d, name)
+            try:
+                stt = os.stat(path)
+            except OSError:
+                continue
+            start = datetime.strptime(m.group(1), "%Y%m%d_%H%M%S")
+            busy = path == rec.path and (rec.active or rec.saving)
+            items.append({"name": name, "start": start.isoformat(), "bytes": stt.st_size,
+                          "secs": max(0.0, stt.st_mtime - start.timestamp()), "busy": busy})
+        items.sort(key=lambda i: i["start"], reverse=True)
+        try:
+            du = shutil.disk_usage(d)
+            disk = {"free": du.free, "total": du.total}
+        except OSError:
+            disk = None
+        return {"dir": d, "items": items, "disk": disk}
+
+    async def api_recordings(self, request):
+        return web.json_response(self.recordings(), headers={"Cache-Control": "no-store"})
+
+    async def download(self, request):
+        name = request.match_info["name"]
+        if not self.REC_NAME.match(name):
+            raise web.HTTPNotFound()
+        path = os.path.join(self.rec.outdir, name)
+        if not os.path.isfile(path):
+            raise web.HTTPNotFound()
+        if path == self.rec.path and (self.rec.active or self.rec.saving):
+            raise web.HTTPConflict(text="Still recording: stop it first, then download.")
+        return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                               "Content-Type": "application/octet-stream"})
+
     async def index(self, request):
         return web.FileResponse(os.path.join(WEB, "index.html"), headers={"Cache-Control": "no-cache"})
 
@@ -516,12 +616,38 @@ def main() -> None:
     app.router.add_get("/", app_state.index)
     app.router.add_get("/ws", app_state.ws)
     app.router.add_get("/video.mjpg", app_state.video)
+    app.router.add_get("/api/recordings", app_state.api_recordings)
+    app.router.add_get("/recordings/{name}", app_state.download)
     app.router.add_static("/static/", WEB)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
-    print(f"UGV teleop: open http://localhost:{args.http_port} (or this machine's address) in a browser")
+    urls = [f"http://{ip}:{args.http_port}" for ip in local_ips()] or [f"http://<this machine>:{args.http_port}"]
+    print("UGV teleop is starting. Open one of these in a browser on the same network:", flush=True)
+    for u in urls:
+        print("   ", u, flush=True)
+    print(f"    (on this machine: http://localhost:{args.http_port})", flush=True)
+    log("Open " + "  or  ".join(urls))
     web.run_app(app, host=args.host, port=args.http_port, print=None, handle_signals=True, shutdown_timeout=2)
     os._exit(0)  # depthai can crash during interpreter teardown if its thread is still searching for a camera
+
+
+def local_ips() -> list:
+    """This machine's IPv4 addresses, without loopback and container bridges."""
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2).stdout.split()
+    except Exception:
+        out = []
+    if not out:
+        try:
+            out = [i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+        except OSError:
+            out = []
+    seen = []
+    for ip in out:
+        if ":" in ip or ip.startswith("127.") or ip.startswith("172.17.") or ip in seen:
+            continue
+        seen.append(ip)
+    return seen
 
 
 def make_camera(args, rec, log, preview):  # a seam for tests: they replace this with a camera that needs no OAK
