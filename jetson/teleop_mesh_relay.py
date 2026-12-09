@@ -132,13 +132,24 @@ class TeleopMeshRelay:
             self._bump("reply_dropped")
 
     def stop(self):
-        """Call once when teleop quits. Idempotent."""
+        """Call once when teleop quits. Idempotent. Returns within milliseconds, and nothing reaches teleop's
+        send after it returns."""
         try:
             self._stop.set()
             if self._thread is not None and self._thread is not threading.current_thread():
+                self._wake()
                 self._thread.join(timeout=1.0)
             self._close_sockets()
         except Exception:
+            pass
+
+    def _wake(self):
+        """End the receive thread's wait now instead of at its 0.2 s socket timeout: one empty datagram to our
+        own port. The thread sees the stop flag and drops it."""
+        try:
+            if self._tx is not None and self.listen_port:
+                self._tx.sendto(b"", (HOST, self.listen_port))
+        except OSError:
             pass
 
     def stats(self):
@@ -227,6 +238,8 @@ class TeleopMeshRelay:
                 continue
             except Exception:
                 return
+            if self._stop.is_set():
+                return  # the wake datagram from stop(), or one that arrived with it: not forwarded, not counted
             try:
                 self._handle(data, addr)
             except Exception:
