@@ -54,6 +54,13 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   another.
 - **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK), stereo
   depth, and all the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- **Record from the rover's own page.** With the latest firmware on the Glyph, its web page (the one the ESP
+  serves over its Wi-Fi) shows a record chip in the top bar while `teleop_web.py` is running (in tmux or
+  anywhere). It shows *Record · camera resting*, then *Starting… · waiting for the camera*, then a red
+  *REC 01:23 · camera + depth*. Tapping it starts or stops the Jetson's recording exactly like `r` here: the board
+  passes the tap to the Jetson over the USB cable (`rec` → `host_cmd`), and the Jetson reports back twice a second
+  (`host`). If the Jetson stops answering, the chip greys out to *Jetson · not responding* within 3 s. Older
+  firmware just doesn't show the chip; the Log here says once that it needs flashing.
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.

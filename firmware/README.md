@@ -283,6 +283,8 @@ A plain text line switches the link back to text. The WebSocket is always JSON.
 | `reboot` | | `ack`, restarts |
 | `factory` | | `ack`, erases settings and IMU calibration, restarts |
 | `cli` | `line`: a [text command](#text-commands-cli) | `cli` with `out`, the text it printed |
+| `rec` | `v`: `toggle` (default), `start` or `stop` | `ack`. Passed on to the recording computer as `host_cmd`; refused if none is connected |
+| `host` | from the computer on USB / UART: its status, any fields (see below) | none |
 
 Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ctrl.src` doesn't allow get a failed
 `ack` (at most once a second) and are ignored.
@@ -301,6 +303,13 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
 | `i2c_scan` | `found`: 7-bit addresses on the board's I2C bus |
 | `can` | `f`: `[{id, x, tx, d}]`, frames seen or sent on the CAN port (`x` 29-bit, `tx` sent by us, `d` hex) |
 | `pong`, `cli` | See above |
+| `host_cmd` | To the recording computer only: `k`: `rec`, `v`: `toggle` / `start` / `stop`, `from`: the link that asked |
+
+**Recording computer.** A computer on USB or the J6 UART that records the camera (the Jetson's
+`teleop_web.py`) sends `{"t":"host", ...}` about twice a second. While it keeps doing so (within 3 s), telemetry
+carries its status as `host` (plus `age`, ms), and the web page shows a record button in the top bar. Pressing it
+sends `rec`, which the board passes on as `host_cmd`. `teleop_web.py` sends `rec` (recording), `pend` (waiting
+for the camera), `secs`, `cam` (`off`, `rest`, `start`, `on`, `err`), `depth`, `msg` and `file`.
 
 ### Telemetry
 

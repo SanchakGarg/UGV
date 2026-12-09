@@ -236,6 +236,8 @@ class Rover:
         self.tel_hz_seen = 0.0
         self.info = None
         self.last_err = None
+        self.on_message = None   # called (on the serial thread) with any other message, e.g. "host_cmd"
+        self.no_host = False     # the firmware doesn't know "host" (too old): stop sending it
         self.running = True
         threading.Thread(target=self._run, daemon=True, name="rover").start()
 
@@ -350,10 +352,16 @@ class Rover:
             self.log(f"Board: {m.get('board', '?')} fw {m.get('fw', '?')} ({m.get('chip', '')})")
         elif t == "log":
             self.log("board: " + str(m.get("msg", "")), m.get("l", "i"))
+        elif t == "ack" and m.get("of") == "host" and not m.get("ok", True):
+            if not self.no_host:
+                self.no_host = True
+                self.log("The board's firmware is too old to show recording on its web page: flash the latest", "w")
         elif t == "ack":
             if not m.get("ok", True) or m.get("msg"):
                 self.log(f"{m.get('of')}: {'ok' if m.get('ok') else 'refused'} {m.get('msg', '')}",
                          "i" if m.get("ok") else "w")
+        elif self.on_message is not None:
+            self.on_message(m)
 
 
 def log_telemetry(rec: Recorder, m: dict, t: float) -> None:

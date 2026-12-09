@@ -746,6 +746,8 @@ class App:
             args, rover, drive, cam, rec, log, live
         self.sockets = {}  # ws -> {"id", "log_seq"}
         self.next_id = 0
+        self.loop = None
+        rover.on_message = self.from_board
         self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
 
     # ---- what every browser sees
@@ -790,6 +792,40 @@ class App:
                          "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
                          "rec_sizes": REC_SIZES, "depth_presets": DEPTH_PRESETS},
         }
+
+    def host_status(self) -> dict:
+        """What the ESP's web page shows about the camera and recording (sent to the board twice a second)."""
+        c, rec = self.cam, self.rec
+        if not c.enabled:
+            cam = "off"
+        elif c.status.startswith("error"):
+            cam = "err"
+        elif c.profile is None:
+            cam = "rest"
+        else:
+            cam = "on" if "USB" in c.status else "start"
+        return {"t": "host", "rec": rec.active, "pend": c.rec_pending,
+                "secs": int(time.monotonic() - rec.started) if rec.active else 0,
+                "cam": cam, "depth": bool((c.profile or {}).get("depth")), "msg": c.status[:60],
+                "file": os.path.basename(rec.path) if rec.active and rec.path else ""}
+
+    def from_board(self, m: dict) -> None:
+        """A message from the board that teleop.Rover doesn't handle itself (serial thread)."""
+        if m.get("t") == "host_cmd" and m.get("k") == "rec" and self.loop is not None:
+            self.loop.call_soon_threadsafe(self.board_rec, str(m.get("v", "toggle")), str(m.get("from", "")))
+
+    def board_rec(self, v: str, src: str) -> None:
+        busy = self.rec.active or self.cam.rec_pending
+        if v == "toggle" or (v == "start" and not busy) or (v == "stop" and busy):
+            self.log(f"Recording {'stop' if busy else 'start'} from the rover's {src or 'board'} page")
+            self.cam.toggle_record()
+
+    async def host_loop(self):
+        """Tell the board (and so its web page) what the camera and recording are doing."""
+        while True:
+            await asyncio.sleep(0.5)
+            if self.rover.connected and not self.rover.no_host:
+                self.rover.send(self.host_status())
 
     async def broadcast(self):
         while True:
@@ -1076,6 +1112,8 @@ def main() -> None:
 
         loop.add_signal_handler(signal.SIGHUP, hangup)
         app["bcast"] = asyncio.create_task(app_state.broadcast())
+        app_state.loop = loop
+        app["host"] = asyncio.create_task(app_state.host_loop())
         if args.record:
             cam.toggle_record()  # waits for the camera, like pressing r
 
