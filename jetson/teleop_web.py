@@ -535,6 +535,15 @@ class Camera:
         """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
         a = self.a
         size, fps = list(a.record_size), a.fps
+        if self.nav is not None and self.nav.active:
+            # navigation already has the OAK running depth and a second colour output: recording 2K/4K on top is
+            # the heaviest load there is (and the likeliest to crash it): at most 1080p at 15 fps meanwhile, then
+            # 720p at 10 if that crashes too (depth stays: navigation needs it)
+            first = [min(size[0], 1920), min(size[1], 1080)]
+            return [dict(size=first, fps=min(fps, 15), depth_fps=a.depth_fps, depth_ok=True,
+                         why=f"{first[1]}p, {min(fps, 15):g} fps while navigating"),
+                    dict(size=[1280, 720], fps=10, depth_fps=a.depth_fps, depth_ok=True,
+                         why="720p, 10 fps while navigating")]
         # Depth keeps its rate as long as possible: the colour camera gives way first.
         out = [dict(size=size, fps=fps, depth_fps=a.depth_fps, depth_ok=True, why="as set")]
         if fps > 15:

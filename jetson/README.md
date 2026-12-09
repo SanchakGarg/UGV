@@ -176,6 +176,9 @@ the pad on this page, or the rover's own page. It also stops, and says why in th
 
 **Recording a navigation run** (to look at it afterwards, or share it): start navigation, then press **`r`** (the
 camera restarts once to add the video; navigation carries on), set a goal, and press **`r`** again when it's done.
+While navigating, the video is recorded at most at 1080p and 15 fps (720p at 10 fps if the OAK crashes even
+so): navigation already has it running depth and a second colour output, and 2K on top is the likeliest load to
+crash it.
 Besides the video, depth and IMU, the recording then has what navigation thought, about 5 times a second:
 `nav/state` (mapping, driving, blocked, …, with the reason), `nav/pose` (x, y, heading), `nav/goal`, `nav/cmd`
 (the throttle and turn it wanted, before the page's speed limit; `rover/cmd` is what was actually sent),
