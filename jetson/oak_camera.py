@@ -89,12 +89,15 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             dfps = pf["depth_fps"]
             left = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B).requestOutput((640, 480), fps=dfps)
             right = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C).requestOutput((640, 480), fps=dfps)
-            stereo = p.create(dai.node.StereoDepth).build(left, right,
-                                                          presetMode=dai.node.StereoDepth.PresetMode.DEFAULT)
+            preset = dai.node.StereoDepth.PresetMode.__members__.get(pf.get("depth_preset", "FAST_DENSITY"),
+                                                                     dai.node.StereoDepth.PresetMode.DEFAULT)
+            stereo = p.create(dai.node.StereoDepth).build(left, right, presetMode=preset)
             stereo.setDepthAlign(dai.CameraBoardSocket.CAM_A)  # depth pixels line up with the colour image
             stereo.setOutputSize(*DEPTH_SIZE)
             stereo.setLeftRightCheck(True)
             stereo.setSubpixel(True)
+            if pf.get("depth_close"):  # extended disparity: sees down to ~20 cm instead of ~35 cm, costs more work
+                stereo.setExtendedDisparity(True)
             dq = stereo.depth.createOutputQueue(maxSize=4, blocking=False)
         # Never block the OAK: about a second of video.
         vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)

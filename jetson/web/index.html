@@ -153,6 +153,8 @@
         <label>bitrate <span><input name="bitrate" type="number" min="2000" max="50000" step="1000"> <small>kbit/s</small></span></label>
         <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour; runs only while recording)</label>
         <label>depth fps <span><input name="depth_fps" type="number" min="1" max="30" step="1"> <small>max 30</small></span></label>
+        <label>depth style <select name="depth_preset"></select></label>
+        <label class="check"><input name="depth_close" type="checkbox"> close range: depth from ~20 cm, not ~35 (more work for the OAK)</label>
         <div class="sgroup">🕹️ driving</div>
         <label>speed <span><input name="speed" type="range" min="0.05" max="1" step="0.05">
           <small data-show="speed" data-pct></small></span></label>

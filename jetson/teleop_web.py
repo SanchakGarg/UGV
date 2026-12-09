@@ -55,7 +55,8 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
 REC_SIZES = [[3840, 2160], [1920, 1080], [1280, 720]]
-CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps")
+CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
+DEPTH_PRESETS = ["FAST_DENSITY", "DENSITY", "DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "HIGH_DETAIL"]
 
 
 def max_fps(record_size) -> int:
@@ -81,6 +82,14 @@ def _size(choices):
     return clean
 
 
+def _choice(choices):
+    def clean(v):
+        if v not in choices:
+            raise ValueError("not one of " + ", ".join(choices))
+        return v
+    return clean
+
+
 def _folder(v):
     v = str(v).strip()
     if not v:
@@ -94,6 +103,8 @@ EDITABLE = {
     "bitrate": _num(int, 2000, 50000),
     "depth": bool,
     "depth_fps": _num(float, 1, 30),
+    "depth_preset": _choice(DEPTH_PRESETS),
+    "depth_close": bool,
     "speed": _num(float, 0.05, 1.0),
     "turn": _num(float, 0.1, 2.0),
     "rate": _num(float, 5, 50),
@@ -448,7 +459,7 @@ class Camera:
         target = getattr(importlib.import_module(mod), fn)
         step = self.ladder_step()
         self.profile = dict(rec=step["size"], fps=step["fps"], depth=depth, depth_fps=step["depth_fps"],
-                            why=step["why"])
+                            depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, why=step["why"])
         self.q = self.ctx.Queue(maxsize=64)
         self.stop_ev = self.ctx.Event()
         self.proc = self.ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
@@ -743,7 +754,7 @@ class App:
             "clients": len(self.sockets),
             "settings": {"v": {k: getattr(self.a, k) for k in EDITABLE}, "seq": self.settings_seq,
                          "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
-                         "rec_sizes": REC_SIZES},
+                         "rec_sizes": REC_SIZES, "depth_presets": DEPTH_PRESETS},
         }
 
     async def broadcast(self):
@@ -988,6 +999,11 @@ def main() -> None:
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
+    ap.add_argument("--depth-preset", default="FAST_DENSITY", choices=DEPTH_PRESETS,
+                    help="stereo preset: *DENSITY fills more of the picture, *ACCURACY keeps only sure pixels "
+                         "(default FAST_DENSITY)")
+    ap.add_argument("--depth-close", action="store_true",
+                    help="extended disparity: depth down to ~20 cm instead of ~35 cm (more work for the OAK)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
                     help="camera position on the rover, m (x forward, y left, z up), for the 3D view")
     ap.add_argument("--settings", default=SETTINGS,

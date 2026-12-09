@@ -507,6 +507,12 @@ function fillSettings() {
     form[name].value = v[name].join("x");
   }
   form.depth.checked = v.depth;
+  form.depth_close.checked = v.depth_close;
+  const presetText = { FAST_DENSITY: "fill more, light (recommended)", DENSITY: "fill more", DEFAULT: "balanced",
+    ROBOTICS: "robotics", FAST_ACCURACY: "only sure pixels, light", ACCURACY: "only sure pixels",
+    HIGH_DETAIL: "fine detail (heavier)" };
+  form.depth_preset.innerHTML = s.depth_presets.map((p) => `<option value="${p}">${presetText[p] || p}</option>`).join("");
+  form.depth_preset.value = v.depth_preset;
   for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
     form[k].value = v[k];
   form.cam_on.checked = !v.no_camera;
@@ -521,7 +527,8 @@ function readSettings() {
   const num = (k) => Number(form[k].value);
   return {
     fps: num("fps"), record_size: form.record_size.value.split("x").map(Number),
-    bitrate: num("bitrate"), depth: form.depth.checked, depth_fps: num("depth_fps"), speed: num("speed"), turn: num("turn"), rate: num("rate"),
+    bitrate: num("bitrate"), depth: form.depth.checked, depth_fps: num("depth_fps"),
+    depth_preset: form.depth_preset.value, depth_close: form.depth_close.checked, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
   };
