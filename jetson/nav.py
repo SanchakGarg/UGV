@@ -681,7 +681,7 @@ class NavCore:
         self.bno = V.BnoImu(R_bc, 0.03, keep=20.0)
         self.imu = AnyImu(self.oak, self.bno)
         self.depth = DepthRing()
-        self.slam = V.Slam(self.K, self.imu, self.depth, V.slam_options(sync=0.035), feat_w=o.feat_w)
+        self.slam = V.Slam(self.K, self.imu, self.depth, V.slam_options(sync=0.05), feat_w=o.feat_w)
         self.feat = V.Features(o.feat_w)
         self.grid = Grid(o.res)
         self.floor = Floor(o.cam_height)
@@ -739,6 +739,11 @@ class NavCore:
         """True while the IMU hasn't caught up with a frame at t (its samples come in batches)."""
         return self.oak is not None and self.oak.last_t is not None and self.oak.last_t < t
 
+    def behind(self, t):
+        """True while the IMU or the depth for a frame at t may still be on its way."""
+        d = self.depth.newest()
+        return self.imu_behind(t) or (d is not None and d[0] < t)
+
     # ---- commands
     def set_goal(self, x, y):
         if not self.located:
@@ -782,7 +787,7 @@ class NavCore:
         mode, inl, kf, _ = self.slam.track(t, pts, des)
         self.frames += 1
         if mode == "waiting":
-            self.state, self.why = "starting", "waiting for depth at the same moment as a frame"
+            self.state, self.why = "starting", self._why_not_started(t)
             self.cmd = (0.0, 0.0)
             return self.cmd
         self.track_mode, self.inliers = mode, inl
@@ -821,6 +826,15 @@ class NavCore:
         self.cmd = self.decide(now)
         self.step_ms = (time.perf_counter() - t0) * 1000
         return self.cmd
+
+    def _why_not_started(self, t):
+        if not self.depth.items:
+            return "no depth from the camera yet"
+        gap = min(abs(td - t) for td, _ in self.depth.items)
+        if gap > self.slam.a.sync:
+            return (f"no depth within {self.slam.a.sync * 1000:.0f} ms of a frame (nearest {gap * 1000:.0f} ms): "
+                    f"is depth running at its frame rate?")
+        return "too few features with depth: point the camera at something with texture, 0.5-4 m away"
 
     def add_to_map(self, td, D, t, R_wc, p_wc):
         R = R_wc @ self.imu.delta_cam(t, td)  # the camera when the depth was taken
@@ -1117,7 +1131,8 @@ def worker(inq, outq, opts: dict, *_):
     def log(text, level="i"):
         put(("log", text, level))
 
-    core, frame, frame_rx = None, None, 0.0
+    core = None
+    frames = collections.deque()  # (message, time received): waiting for their depth and IMU to arrive
     pending = []      # commands before the camera is ready
     status_t = map_t = 0.0
     map_v = -1
@@ -1154,9 +1169,10 @@ def worker(inq, outq, opts: dict, *_):
                     pending = []
                 continue
             if k == "frame":
-                if frame is not None:
+                frames.append((m, time.monotonic()))
+                while len(frames) > 3:  # falling behind: the oldest go
+                    frames.popleft()
                     dropped += 1
-                frame, frame_rx = m, time.monotonic()
                 continue
             if core is None:
                 if k == "cmd":
@@ -1169,15 +1185,17 @@ def worker(inq, outq, opts: dict, *_):
             except Exception as e:
                 log(f"Navigation: {k}: {type(e).__name__}: {e}", "e")
         now = time.monotonic()
-        if core is not None and frame is not None and not (core.imu_behind(frame[4]) and now - frame_rx < 0.06):
-            _, data, w, h, t = frame
-            frame = None
+        # The depth for a frame's moment comes later than the frame (stereo and PNG take longer), and the tracker
+        # needs both: hold each frame until the depth and IMU have caught up with it (at most 0.25 s).
+        while core is not None and frames and (now - frames[0][1] > 0.25 or not core.behind(frames[0][0][4])):
+            (_, data, w, h, t), _ = frames.popleft()
             try:
                 y, x = core.step(t, nv12_to_bgr(data, w, h), now)
             except Exception as e:  # keep going: one bad frame mustn't end navigation
                 y, x = 0.0, 0.0
                 log(f"Navigation: {type(e).__name__}: {e}", "e")
             put(("cmd", y, x, time.monotonic()))
+            now = time.monotonic()
         if core is not None and now - status_t > 0.2:
             status_t = now
             try:
