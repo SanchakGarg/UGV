@@ -68,6 +68,8 @@ OPTIONS = dict(
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
     rover_len=0.36, rover_width=0.25,
+    turn_scale=1.0,      # the page's turn scale: navigation's turns are capped at speed * turn_scale, like the keys
+    predict=True,        # steer from the heading the commands already sent will lead to (needs a measured delay)
 )
 HIT, MISS, L_MIN, L_MAX = 0.85, -0.4, -2.0, 3.5
 OCC, FREE = 0.6, -0.4
@@ -729,6 +731,12 @@ class NavCore:
         self.step_ms = 0.0
         self.first_t = None
         self.warned_up = False
+        self.yaw_hist = collections.deque()   # (camera time, heading): what the rover did
+        self.cmd_hist = collections.deque()   # (time, turn command, navigation was driving): what it was told
+        self.resp = None                      # (delay s, turn rate per unit, fit): see fit_response
+        self.resp_t = -1e9
+        self.pose_t = 0.0
+        self.age = 0.0                        # how old the newest frame was when it was used (s)
 
 
     # ---- inputs
@@ -811,6 +819,12 @@ class NavCore:
         self.p_wb = p_wc - self.R_wb @ self.cam_xyz
         yaw = math.atan2(self.R_wb[1, 0], self.R_wb[0, 0])
         self.pose = (float(self.p_wb[0]), float(self.p_wb[1]), yaw)
+        self.pose_t = t
+        self.age = max(0.0, now - t)
+        if self.lost_since is None:
+            self.yaw_hist.append((t, yaw))
+        while self.yaw_hist and t - self.yaw_hist[0][0] > 15:
+            self.yaw_hist.popleft()
 
         if self.home is None and self.located:
             self.home = self.pose[:2]
@@ -834,9 +848,75 @@ class NavCore:
             self.lost_since = self.lost_since or now
         else:
             self.lost_since = None
-        self.cmd = self.decide(now)
+        v, w = self.decide(now)
+        # the page caps the speed and the turn (speed * turn scale) anyway: do it here, so the commands remembered
+        # below are the ones the board really gets
+        f = min(1.0, self.o.speed / max(abs(v), 1e-6), self.o.speed * self.o.turn_scale / max(abs(w), 1e-6))
+        self.cmd = (round(v * f, 3), round(w * f, 3))
+        self.cmd_hist.append((now, self.cmd[1], self.goal is not None and self.state == "driving"))
+        while self.cmd_hist and now - self.cmd_hist[0][0] > 15:
+            self.cmd_hist.popleft()
+        if now - self.resp_t > 1.0:
+            self.resp_t = now
+            self.fit_response()
         self.step_ms = (time.perf_counter() - t0) * 1000
         return self.cmd
+
+    def fit_response(self):
+        """How the rover answers a turn command: after how long (D, s) and how fast (K, rad/s per unit; negative,
+        as a positive command turns right), from the last 15 s of commands and of the headings the camera saw:
+        heading rate(t) = K * command(t - D), best fit over D = 0..1.2 s. D is everything between deciding and
+        the camera seeing the turn: the drive loop, serial, the board's ramp, the motors, the camera."""
+        if len(self.yaw_hist) < 30 or len(self.cmd_hist) < 30:
+            return
+        T = np.array([h[0] for h in self.yaw_hist])
+        Y = np.unwrap(np.array([h[1] for h in self.yaw_hist]))
+        dt = np.diff(T)
+        ok = (dt > 1e-3) & (dt < 0.3)
+        tm, r = ((T[1:] + T[:-1]) / 2)[ok], (np.diff(Y)[ok] / dt[ok])
+        keep = np.abs(r) < 6.0
+        tm, r = tm[keep], r[keep]
+        C = np.array([(c[0], c[1], c[2]) for c in self.cmd_hist])
+        best = None
+        for D in np.arange(0.0, 1.21, 1 / 30):
+            i = np.searchsorted(C[:, 0], tm - D, side="right") - 1
+            use = (i >= 0) & (C[np.clip(i, 0, None), 2] > 0)
+            w = C[np.clip(i, 0, None), 1][use]
+            rr = r[use]
+            if (np.abs(w) > 0.05).sum() < 15:
+                return  # not enough turning under navigation's command to tell
+            ww = float(w @ w)
+            K = float(w @ rr) / ww
+            r2 = 1 - float(((rr - K * w) ** 2).sum()) / max(float(rr @ rr), 1e-9)
+            if best is None or r2 > best[2]:
+                best = (float(D), K, r2)
+        D, K, r2 = best
+        if r2 < 0.4 or K > -0.2:
+            return  # no clear answer (or the rover turned the "wrong" way): don't predict from it
+        if self.resp is None:
+            self.resp = (D, K, r2)
+        else:
+            d0, k0, _ = self.resp
+            self.resp = (0.7 * d0 + 0.3 * D, 0.7 * k0 + 0.3 * K, r2)
+
+    def yaw_ahead(self, now):
+        """The heading once the commands already sent have taken effect: what the camera saw at pose_t, plus what
+        the commands from pose_t - D up to now will still turn (each lasts until the next). The next command acts
+        from then on, so that's the heading to steer from."""
+        yaw = self.pose[2]
+        if self.resp is None or not self.o.predict:
+            return yaw
+        D, K, _ = self.resp
+        lo = self.pose_t - D
+        turn = 0.0
+        h = self.cmd_hist
+        for k in range(len(h)):
+            a = h[k][0]
+            b = h[k + 1][0] if k + 1 < len(h) else now
+            a, b = max(a, lo), min(b, now)
+            if b > a:
+                turn += K * h[k][1] * (b - a)
+        return wrap(yaw + max(-1.6, min(1.6, turn)))
 
     def _why_not_started(self, t):
         if not self.depth.items:
@@ -914,7 +994,7 @@ class NavCore:
             self.state, self.why = "waiting", "arm the rover to go"
             return (0.0, 0.0)
         front = self.front if now - self.front_t < 1.0 else None
-        v, w, self.dgoal, why = self.follow(*self.pose, self.path, front)
+        v, w, self.dgoal, why = self.follow(self.pose[0], self.pose[1], self.yaw_ahead(now), self.path, front)
         if why == "arrived":
             self.log(f"Navigation: arrived ({self.dgoal:.2f} m from the goal)")
             self.goal, self.path = None, None
@@ -1088,6 +1168,9 @@ class NavCore:
             s["path"] = [[round(x, 2), round(y, 2)] for x, y in self.path]
         s["trail"] = [[round(x, 2), round(y, 2)] for x, y in self.trail[-400:]]
         s["cmd"] = list(self.cmd)
+        s["age"] = round(self.age * 1000)
+        if self.resp is not None:
+            s["resp"] = [round(self.resp[0], 2), round(math.degrees(-self.resp[1])), round(self.resp[2], 2)]
         s["front"] = None if self.front is None else round(self.front, 2)
         s["cam_h"] = None if self.floor.h is None else round(self.floor.h, 3)
         if self.grid.x0 is not None:

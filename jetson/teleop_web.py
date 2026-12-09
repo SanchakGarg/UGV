@@ -1175,9 +1175,9 @@ class App:
             return False, f"fps: at most {max_fps(size)} when recording {size[0]}×{size[1]}"
         for k, v in changed.items():
             setattr(self.a, k, v)
-        if "speed" in changed:
+        if "speed" in changed or "turn" in changed:
             self.drive.speed = self.a.speed
-            self.nav.set_options(speed=self.a.speed)
+            self.nav.set_options(speed=self.a.speed, turn_scale=self.a.turn)
         if "tel_hz" in changed:
             self.rover.tel_hz = self.a.tel_hz
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
@@ -1498,8 +1498,8 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore, "k_turn": args.nav_turn},
-                    maps=args.maps)
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore, "k_turn": args.nav_turn,
+                                        "turn_scale": args.turn}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 

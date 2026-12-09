@@ -230,15 +230,23 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   the rover's middle). The camera's height above the floor is found on its own.
 - **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward.
 - **Turning on your rover:** navigation sends the same `drive` commands as the keys (`x` > 0 turns right, like
-  `d`). Its steering is deliberately gentle: *Settings → navigation → steering strength* (`--nav-turn`, default 0.5,
-  half of what overshot; 0.3 was too weak to turn the rover), changeable while it drives: the pose it steers by is a few tenths of
-  a second old by the time the wheels act (camera, depth, tracking, the 20 Hz drive loop, the board's ramp), and
-  a strong correction overshoots: a 90° turn swings to 180° and back, and straight lines zigzag.
+  `d`). Steering strength is *Settings → navigation → steering strength* (`--nav-turn`, default 0.5), changeable
+  while it drives.
+- **Turn delay, measured on its own.** The pose it steers by is a few tenths of a second old by the time the wheels
+  act (camera, depth, tracking, the 20 Hz drive loop, the board's ramp), and steering from where the rover *was*
+  overshoots: a 90° turn swings to 180° and back, and straight lines zigzag. So while it drives, navigation
+  compares the turn it asked for with the turn the tracker saw and finds the delay and the turning rate; then it
+  steers from where the heading *will be* once the commands already sent have acted. The panel's tracking line
+  shows it: `frame 80 ms old · turns start 0.45 s after the command (170°/s at full)`. Until it has seen a few turns
+  (or with `predict` off in `OPTIONS`) it steers from the last pose as before.
+- **Why not the GPU:** depth is computed on the OAK and tracking takes the `ms/frame` shown in the panel (tens of
+  ms), so the delay is in the camera pipeline and the motors, not in computing; a GPU wouldn't shorten it. Only if
+  `ms/frame` climbs past ~60 would OpenCV's CUDA build help.
 - **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no
   harder than the keys would at that speed. Start slow (20 %) in an open space with the e-stop
   to hand. If the rover doesn't turn on the spot at all, raise the Drive panel's speed a little (skid steer needs a
   push to start turning: navigation turns with at least `min_turn` in `OPTIONS` at the top of `nav.py`, but never
-  more than the speed allows); if it overshoots its turns, lower `k_turn`.
+  more than the speed allows); if it still overshoots its turns, lower the steering strength.
 
 **What it can't do (yet)**
 

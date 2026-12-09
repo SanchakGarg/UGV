@@ -704,7 +704,10 @@ function renderNav() {
   if (on && n.track) {
     const tr = { visual: "vision", "imu+visual": "vision + IMU", imu: "IMU only (no features)", start: "vision" }[n.track] || n.track;
     $("navTrack").innerHTML = `${n.track === "imu" ? '<span class="warn">' : '<span class="ok">'}● ${tr}</span> ` +
-      `<span class="dim">${n.inl} matched · ${n.ms} ms/frame${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
+      `<span class="dim">${n.inl} matched · ${n.ms} ms/frame` +
+      `${n.age != null ? ` · frame ${n.age} ms old` : ""}` +
+      `${n.resp ? ` · turns start ${n.resp[0].toFixed(2)} s after the command (${n.resp[1]}°/s at full)` : ""}` +
+      `${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
       `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}</span>`;
   } else $("navTrack").innerHTML = '<span class="dim">–</span>';
   const lim = `<span class="dim"> · at most ${Math.round(st.drive.speed * 100)}% (Drive panel speed)</span>`;
