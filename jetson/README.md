@@ -37,8 +37,8 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
 - **Nothing waits on anything else.** Each browser only ever gets the newest frame, so a slow Wi-Fi link shows
   fewer frames instead of falling behind. The recording is written on its own thread, and drive commands go out on
   another.
-- **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK) and all
-  the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK), stereo
+  depth, and all the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.
@@ -54,8 +54,19 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   settings, one step at a time, and the Log says which: a 720p view, then 15 fps, then a 1080p recording. If the
   camera connects but sends nothing for 4 s, it's restarted as well. A recording keeps going through a camera
   restart, and its video resumes at the next keyframe.
+- **Depth.** A recording also has stereo depth: 640x360 16-bit millimetres, aligned to the colour camera
+  (`depth/image`, lossless PNG), with its pinhole (`depth`, so the Rerun viewer shows it in 3D) and the OAK's full
+  calibration (`calibration`). The default is 15 fps, about 3 MB/s on top of the video. It's only encoded while
+  recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
+  drops depth.
+- **Settings panel.** Max fps, recording and live view size, view quality, bitrate, depth and depth fps, speed,
+  turn scale, command rate, key timeout, telemetry rate, whether the camera is on and recording starts at launch,
+  and the recordings folder. *Save & apply* checks the values, applies them now (camera settings restart the
+  camera), and saves them to `jetson/settings.json`. The next start uses that file as its defaults. A flag on the
+  command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
+  keys are saved too. The OAK does at most 30 fps at 4K and 60 fps at 1080p and below.
 - Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
-  `--bitrate 20000` (kbit/s), `--fps 24`, `--http-port 8000`.
+  `--bitrate 20000` (kbit/s), `--fps 24`, `--depth-fps 15`, `--no-depth`, `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port

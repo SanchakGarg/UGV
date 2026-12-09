@@ -82,6 +82,32 @@ body {
 }
 .panel h2 .emo { margin-right: 2px; }
 
+/* ------------------------------------------------------------ settings */
+#settings { display: flex; flex-direction: column; gap: 6px; }
+#settings .sgroup { font: 800 12.5px var(--round); color: var(--ink); margin-top: 8px; }
+#settings .sgroup:first-child { margin-top: 0; }
+#settings .sgroup small { color: var(--soft); font-weight: 700; }
+#settings label {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  color: var(--soft); font-weight: 700; font-size: 12.5px; min-height: 30px;
+}
+#settings label > span { display: flex; align-items: center; gap: 8px; }
+#settings label small { color: var(--soft); min-width: 34px; }
+#settings label.check { justify-content: flex-start; color: var(--ink); cursor: pointer; }
+#settings input[type=number], #settings input[type=text], #settings select {
+  font: 700 13px var(--round); color: var(--ink); background: #faf7ff; border: 2px solid #e6def8;
+  border-radius: 12px; padding: 4px 10px; outline: none;
+}
+#settings input[type=number] { width: 96px; }
+#settings input[type=text] { flex: 1; max-width: 220px; }
+#settings input:focus, #settings select:focus { border-color: var(--lavender); background: #fff; }
+#settings input[type=range] { width: 140px; accent-color: var(--lavender); }
+#settings input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--mint); }
+#settings.dirty #btnSave { animation: nudge 1.6s ease-in-out infinite; }
+@keyframes nudge { 50% { transform: translateY(-2px); } }
+.smsg { font-size: 12.5px; font-weight: 700; min-height: 18px; overflow-wrap: anywhere; }
+.smsg.ok { color: #148a5c; } .smsg.bad { color: #d2334c; }
+
 .row { display: flex; align-items: center; gap: 10px; min-height: 26px; white-space: nowrap; }
 .row .k { color: var(--soft); width: 72px; flex: none; font-weight: 700; font-size: 12.5px; }
 .row .v { min-width: 0; }

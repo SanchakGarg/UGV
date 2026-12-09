@@ -29,6 +29,7 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.t === "state") { st = m; render(); }
     else if (m.t === "pong") rtt = performance.now() - m.ts;
+    else if (m.t === "settings") settingsSaved(m);
   };
 }
 
@@ -62,8 +63,11 @@ function keyName(e) {
   return e.key.length === 1 ? e.key.toLowerCase() : e.key;
 }
 
+const typing = (e) => e.target.closest && e.target.closest("input, select, textarea");
+
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser shortcuts alone
+  if (typing(e)) { if (e.key === "Escape") e.target.blur(); return; } // typing a setting never drives
   const k = keyName(e);
   if (DRIVE_KEYS.has(k)) {
     e.preventDefault();
@@ -186,6 +190,7 @@ function render() {
   renderCamera();
   renderRecording();
   renderLog(st.log);
+  renderSettings();
 }
 
 function renderRover() {
@@ -281,7 +286,7 @@ function renderCamera() {
     $("feedEmo").textContent = "😴"; $("feedMsg").textContent = "camera is off";
     $("feedSub").textContent = "started with --no-camera: “turn camera on” to start it";
     $("camStatus").innerHTML = `<span class="dim">○ off</span>`;
-    $("fps4k").innerHTML = $("fpsPrev").innerHTML = `<span class="dim">—</span>`;
+    $("fps4k").innerHTML = $("fpsPrev").innerHTML = $("fpsDepth").innerHTML = `<span class="dim">—</span>`;
     $("camRec").innerHTML = `<span class="dim">no video${st.rec.active ? " (telemetry only)" : ""}</span>`;
     $("feedRec").classList.add("hidden");
     return;
@@ -301,12 +306,16 @@ function renderCamera() {
   const f = (v) => v == null ? `<span class="dim">—</span>` :
     `<span class="${v >= 0.8 * c.target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
   $("fps4k").innerHTML = f(c.fps["4k"]);
+  $("fpsDepth").innerHTML = !c.depth ? `<span class="dim">off</span>` : c.fps.depth == null
+    ? `<span class="dim">—</span>`
+    : `<span class="${c.fps.depth >= 0.8 * c.depth_fps ? "ok" : "warn"}">${c.fps.depth.toFixed(1)} fps</span>`;
   $("fpsPrev").innerHTML = viewOn ? f(c.fps.preview) : `<span class="dim">hidden</span>`;
   $("camRec").innerHTML = st.rec.active
     ? `<span class="bad">saving ${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s</span>`
     : `<span class="dim">idle (live only)</span>`;
   $("feedRes").textContent = `view ${c.prev[0]}×${c.prev[1]} · rec ${c.rec[0]}×${c.rec[1]}`;
   $("feedRec").classList.toggle("hidden", !st.rec.active);
+  $("feedRec").textContent = `● REC ${c.rec[0] > 1920 ? "4K" : c.rec[1] + "p"}${c.depth ? " + depth" : ""}`;
 }
 
 function renderRecording() {
@@ -319,7 +328,9 @@ function renderRecording() {
   }
   $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
   $("recFile").title = r.path || r.outdir;
-  $("recVideo").innerHTML = r.active ? `${r.video} frames, 4K H.264 in the .rrd` : `<span class="dim">–</span>`;
+  $("recVideo").innerHTML = r.active
+    ? `${r.video} frames ${st.cam.rec[0] > 1920 ? "4K" : st.cam.rec[1] + "p"} H.264` + (st.cam.depth ? ` · ${r.depth} depth` : ` · <span class="dim">no depth</span>`)
+    : `<span class="dim">–</span>`;
   $("recMarks").textContent = r.markers;
   const qCls = r.dropped ? "bad" : r.queue > r.qmax / 2 ? "warn" : "dim";
   $("recQueue").innerHTML = `<span class="${qCls}">${r.queue}/${r.qmax}${r.dropped ? `   dropped ${r.dropped}` : ""}</span>`;
@@ -404,3 +415,85 @@ function renderFiles(data) {
 
 loadFiles();
 connect();
+
+// ------------------------------------------------------------------ settings
+
+// The form shows the server's settings until you edit it; then it waits for "save & apply" (or "undo edits").
+// Saved settings go to settings.json on the Jetson and are the defaults the next time it starts.
+const form = $("settings");
+let formSeq = -1;
+let dirty = false;
+
+const sizeLabel = ([w, h]) => `${w}×${h}` + ({ 2160: " (4K)", 1080: " (1080p)", 720: " (720p)" }[h] || "");
+
+function fillSettings() {
+  const s = st.settings, v = s.v;
+  for (const [name, list] of [["record_size", s.rec_sizes], ["preview_size", s.prev_sizes]]) {
+    form[name].innerHTML = list.map((z) => `<option value="${z.join("x")}">${sizeLabel(z)}</option>`).join("");
+    form[name].value = v[name].join("x");
+  }
+  form.depth.checked = v.depth;
+  for (const k of ["depth_fps", "fps", "preview_quality", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
+    form[k].value = v[k];
+  form.cam_on.checked = !v.no_camera;
+  form.record.checked = v.record;
+  formSeq = s.seq;
+  setDirty(false);
+  showRanges();
+  fpsHint();
+}
+
+function readSettings() {
+  const num = (k) => Number(form[k].value);
+  return {
+    fps: num("fps"), record_size: form.record_size.value.split("x").map(Number),
+    preview_size: form.preview_size.value.split("x").map(Number), preview_quality: num("preview_quality"),
+    bitrate: num("bitrate"), depth: form.depth.checked, depth_fps: num("depth_fps"), speed: num("speed"), turn: num("turn"), rate: num("rate"),
+    client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
+    no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
+  };
+}
+
+function showRanges() {
+  for (const el of form.querySelectorAll("[data-show]")) {
+    const v = Number(form[el.dataset.show].value);
+    el.textContent = "pct" in el.dataset ? `${Math.round(v * 100)}%` : v.toFixed(el.dataset.show === "turn" ? 2 : 0);
+  }
+}
+
+function fpsHint() { // the OAK: 30 fps at 4K, 60 at 1080p and below
+  const max = Number(form.record_size.value.split("x")[0]) > 1920 ? 30 : 60;
+  form.fps.max = max;
+  $("fpsMax").textContent = `max ${max}`;
+}
+
+function setDirty(d) {
+  dirty = d;
+  form.classList.toggle("dirty", d);
+  if (d) setMsg("not saved yet", "dim");
+}
+
+function setMsg(text, cls) { const m = $("settingsMsg"); m.textContent = text; m.className = `smsg ${cls}`; }
+
+function renderSettings() {
+  if (!st.settings) return;
+  if (st.settings.seq !== formSeq && !dirty) fillSettings(); // someone (maybe another browser) changed them
+  if (!dirty && !$("settingsMsg").textContent) setMsg(`saved in ${st.settings.file}`, "dim");
+}
+
+form.addEventListener("input", () => { setDirty(true); showRanges(); fpsHint(); });
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = readSettings();
+  if (!(v.fps >= 1 && v.fps <= Number(form.fps.max))) {
+    setMsg(`✗ max fps: 1–${form.fps.max} at this recording size`, "bad"); return;
+  }
+  setMsg("saving…", "dim");
+  send({ t: "settings", v });
+});
+$("btnRevert").onclick = () => { if (st) { fillSettings(); setMsg("edits undone", "dim"); } };
+
+function settingsSaved(m) {
+  if (m.ok) { setDirty(false); formSeq = -1; } // take the server's (cleaned-up) values on the next state
+  setMsg(m.ok ? `✓ ${m.text}` : `✗ ${m.text}`, m.ok ? "ok" : "bad");
+}

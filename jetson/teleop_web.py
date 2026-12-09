@@ -41,6 +41,93 @@ from aiohttp import WSMsgType, web
 import teleop as T
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+
+
+# --------------------------------------------------------------------------------------------- settings
+# What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
+
+REC_SIZES = [[3840, 2160], [1920, 1080], [1280, 720]]
+PREV_SIZES = [[1920, 1080], [1280, 720], [960, 540], [640, 360]]
+CAMERA_KEYS = ("fps", "record_size", "preview_size", "preview_quality", "bitrate", "depth", "depth_fps")
+
+
+def max_fps(record_size) -> int:
+    """The OAK's colour camera and H.264 encoder: 30 fps at 4K, 60 at 1080p and below."""
+    return 30 if record_size[0] > 1920 else 60
+
+
+def _num(kind, lo, hi):
+    def clean(v):
+        v = kind(v)
+        if not lo <= v <= hi:
+            raise ValueError(f"must be {lo}–{hi}")
+        return v
+    return clean
+
+
+def _size(choices):
+    def clean(v):
+        v = [int(v[0]), int(v[1])]
+        if v not in choices:
+            raise ValueError("not a supported size")
+        return v
+    return clean
+
+
+def _folder(v):
+    v = str(v).strip()
+    if not v:
+        raise ValueError("can't be empty")
+    return v
+
+
+EDITABLE = {
+    "fps": _num(float, 1, 60),
+    "record_size": _size(REC_SIZES),
+    "preview_size": _size(PREV_SIZES),
+    "preview_quality": _num(int, 30, 95),
+    "bitrate": _num(int, 2000, 50000),
+    "depth": bool,
+    "depth_fps": _num(float, 1, 30),
+    "speed": _num(float, 0.05, 1.0),
+    "turn": _num(float, 0.1, 2.0),
+    "rate": _num(float, 5, 50),
+    "client_timeout": _num(float, 0.2, 2.0),
+    "tel_hz": _num(int, 1, 50),
+    "record": bool,
+    "no_camera": bool,
+    "out": _folder,
+}
+
+
+def load_settings(path: str) -> tuple:
+    """The saved settings that are still valid, and a list of problems with the rest."""
+    try:
+        with open(path) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}, []
+    except (OSError, ValueError) as e:
+        return {}, [f"{path}: {e}"]
+    good, bad = {}, []
+    for k, v in raw.items() if isinstance(raw, dict) else []:
+        if k not in EDITABLE:
+            continue
+        try:
+            good[k] = EDITABLE[k](v)
+        except (TypeError, ValueError, IndexError) as e:
+            bad.append(f"{k}: {e}")
+    return good, bad
+
+
+def save_settings(path: str, args) -> None:
+    data = {k: getattr(args, k) for k in EDITABLE}
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)  # never a half-written file
 
 
 # --------------------------------------------------------------------------------------------- log with sequence
@@ -67,8 +154,12 @@ def layout() -> rrb.Blueprint:
         rrb.Horizontal(
             rrb.Vertical(
                 rrb.Spatial2DView(origin="camera/rgb", name="RGB 4K"),
+                rrb.Horizontal(
+                    rrb.Spatial2DView(origin="depth", name="Depth"),
+                    rrb.Spatial3DView(origin="depth", name="Depth 3D"),
+                ),
                 rrb.TextLogView(origin="log", name="Log"),
-                row_shares=[4, 1],
+                row_shares=[4, 3, 1],
             ),
             rrb.Vertical(
                 rrb.TimeSeriesView(origin="rover/cmd", name="Command"),
@@ -132,13 +223,17 @@ class Camera:
         self.stop_ev = None
         self.q = None
         self.wake = threading.Event()
+        self.restart_req = False
         import multiprocessing as mp
         self.ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
         self.view_ev = self.ctx.Event()  # set while some browser is watching: the child sends previews only then
+        self.rec_ev = self.ctx.Event()   # set while recording: the child encodes and sends depth only then
         # recording state, only touched by the manager thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
         self.video_frames = 0
+        self.depth_path = None    # the recording the depth is going into
+        self.depth_frames = 0
         rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
         threading.Thread(target=self._manage, daemon=True, name="camera").start()
 
@@ -148,15 +243,21 @@ class Camera:
         """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
         a = self.a
         rec, prev, fps, q = list(a.record_size), list(a.preview_size), a.fps, a.preview_quality
+        d = dict(depth=a.depth, depth_fps=a.depth_fps)
+        dslow = dict(depth=a.depth, depth_fps=min(a.depth_fps, 10))
         small = [min(prev[0], 1280), min(prev[1], 720)]
-        out = [dict(rec=rec, prev=prev, fps=fps, q=q, why="as set")]
+        out = [dict(rec=rec, prev=prev, fps=fps, q=q, why="as set", **d)]
         if small != prev:
-            out.append(dict(rec=rec, prev=small, fps=fps, q=min(q, 70), why="720p view"))
+            out.append(dict(rec=rec, prev=small, fps=fps, q=min(q, 70), why="720p view", **d))
         if fps > 15:
-            out.append(dict(rec=rec, prev=small, fps=15, q=min(q, 70), why="720p view, 15 fps"))
+            out.append(dict(rec=rec, prev=small, fps=15, q=min(q, 70), why="720p view, 15 fps", **dslow))
         if rec[0] > 1920:
             out.append(dict(rec=[1920, 1080], prev=small, fps=min(fps, 15), q=min(q, 70),
-                            why="1080p recording, 720p view, 15 fps"))
+                            why="1080p recording, 720p view, 15 fps", **dslow))
+        if a.depth:  # last resort: drop the stereo pair, the biggest extra load on the OAK
+            last = dict(out[-1])
+            last.update(depth=False, why=last["why"] + ", no depth")
+            out.append(last)
         return out
 
     # ---- control (from the web page)
@@ -173,9 +274,10 @@ class Camera:
         self.wake.set()
 
     def restart(self) -> None:
+        """Asks the camera thread to restart the camera: only that thread touches the child process."""
         self.level = 0
         self.enabled = True
-        self._kill()
+        self.restart_req = True
         self.log("Camera restarting with the full settings")
         self.wake.set()
 
@@ -191,7 +293,7 @@ class Camera:
         self.profile = ladder[min(self.level, len(ladder) - 1)]
         self.q = ctx.Queue(maxsize=64)
         self.stop_ev = ctx.Event()
-        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev, self.view_ev),
+        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev, self.view_ev, self.rec_ev),
                                 daemon=True, name="oak-camera")
         self.proc.start()
         self.status = "starting…"
@@ -229,11 +331,14 @@ class Camera:
                 self.wake.wait(0.5)
                 self.wake.clear()
                 continue
+            self.restart_req = False
             self._spawn()
             started, frames, err = time.monotonic(), 0, None
-            while self.running and self.enabled and self.proc is not None:
+            while self.running and self.enabled and not self.restart_req:
                 if (self.preview.viewers > 0) != self.view_ev.is_set():
                     (self.view_ev.set if self.preview.viewers > 0 else self.view_ev.clear)()
+                if self.rec.active != self.rec_ev.is_set():
+                    (self.rec_ev.set if self.rec.active else self.rec_ev.clear)()
                 try:
                     msg = self.q.get(timeout=0.5)
                 except queue.Empty:
@@ -246,6 +351,10 @@ class Camera:
                     self.on_video(msg[1], msg[2], msg[3])
                 elif kind == "preview":
                     self.on_preview(msg[1])
+                elif kind == "depth":
+                    self.on_depth(msg[1], msg[2])
+                elif kind == "calib":
+                    self.on_calib(msg[1], msg[2], msg[3])
                 elif kind == "fps":
                     self.fps = msg[1]
                 elif kind == "status":
@@ -256,10 +365,8 @@ class Camera:
                     err = msg[1]
                     break
             proc = self.proc
-            if proc is None:  # switched off or restarted from the page
-                continue
             self._kill()
-            if not self.running or not self.enabled:
+            if not self.running or not self.enabled or self.restart_req:  # switched off or restarted from the page
                 continue
             code = proc.exitcode
             if err:
@@ -303,6 +410,24 @@ class Camera:
             self.wait_key = False
         self.video_frames += 1
         self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe), t, block=True)
+
+    def on_depth(self, png: bytes, t: float) -> None:
+        """One 16-bit PNG depth frame (mm), aligned to the colour camera. Written only while recording."""
+        if not self.rec.active:
+            return
+        if self.depth_path != self.rec.path:  # a new recording
+            self.depth_path, self.depth_frames = self.rec.path, 0
+        self.depth_frames += 1
+        self.rec.write("depth/image", rr.EncodedDepthImage(png, media_type="image/png", meter=1000.0,
+                                                          colormap="turbo", depth_range=[200.0, 8000.0]),
+                       t, block=True)
+
+    def on_calib(self, K, size, calib_json: str) -> None:
+        """The depth image's pinhole (so Rerun can show it in 3D) and the OAK's calibration, in every recording."""
+        self.rec.set_static("depth", rr.Pinhole(image_from_camera=K, resolution=size,
+                                                camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.3))
+        if calib_json:
+            self.rec.set_static("calibration", rr.TextDocument(calib_json, media_type="text/plain"))
 
     def on_preview(self, jpeg: bytes) -> None:
         self.preview.publish(jpeg)
@@ -358,9 +483,9 @@ class Drive:
         return max((g for _, g in self.send_gaps), default=0.0)
 
     def _loop(self):
-        period = 1 / self.a.rate
         nxt = time.monotonic()
         while self.running:
+            period = 1 / self.a.rate  # can be changed from the page
             now = time.monotonic()
             with self.lock:
                 self._tick(now)
@@ -417,6 +542,7 @@ class App:
             args, rover, drive, cam, rec, log, preview
         self.sockets = {}  # ws -> {"id", "log_seq"}
         self.next_id = 0
+        self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
 
     # ---- what every browser sees
 
@@ -445,12 +571,18 @@ class App:
                 "target": (self.cam.profile or {}).get("fps", self.a.fps),
                 "rec": (self.cam.profile or {}).get("rec", self.a.record_size),
                 "prev": (self.cam.profile or {}).get("prev", self.a.preview_size),
-                "kbps": self.a.bitrate},
+                "kbps": self.a.bitrate,
+                "depth": (self.cam.profile or {}).get("depth", self.a.depth),
+                "depth_fps": (self.cam.profile or {}).get("depth_fps", self.a.depth_fps)},
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
                     "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
-                    "video": self.cam.video_frames if rec.active else 0},
+                    "video": self.cam.video_frames if rec.active else 0,
+                    "depth": self.cam.depth_frames if rec.active and self.cam.depth_path == rec.path else 0},
             "clients": len(self.sockets),
+            "settings": {"v": {k: getattr(self.a, k) for k in EDITABLE}, "seq": self.settings_seq,
+                         "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
+                         "rec_sizes": REC_SIZES, "prev_sizes": PREV_SIZES},
         }
 
     async def broadcast(self):
@@ -471,6 +603,57 @@ class App:
 
     # ---- commands from a browser
 
+    def save(self) -> bool:
+        try:
+            save_settings(self.a.settings, self.a)
+            return True
+        except OSError as e:
+            self.log(f"Couldn't save settings to {self.a.settings}: {e}", "e")
+            return False
+
+    def apply_settings(self, new: dict) -> tuple:
+        """Settings from the page: check them all, then apply, save, and restart the camera if its settings changed."""
+        if not isinstance(new, dict):
+            return False, "bad request"
+        changed, errors = {}, []
+        for k, raw in new.items():
+            if k not in EDITABLE:
+                continue
+            try:
+                val = EDITABLE[k](raw)
+            except (TypeError, ValueError, IndexError) as e:
+                errors.append(f"{k.replace('_', ' ')}: {e}")
+                continue
+            if getattr(self.a, k) != val:
+                changed[k] = val
+        if errors:
+            return False, "; ".join(errors)
+        size = changed.get("record_size", self.a.record_size)
+        fps = changed.get("fps", self.a.fps)
+        if fps > max_fps(size):
+            return False, f"fps: at most {max_fps(size)} when recording {size[0]}×{size[1]}"
+        for k, v in changed.items():
+            setattr(self.a, k, v)
+        if "speed" in changed:
+            self.drive.speed = self.a.speed
+        if "tel_hz" in changed:
+            self.rover.tel_hz = self.a.tel_hz
+            self.rover.send({"t": "hello", "stream": self.a.tel_hz})
+        if "out" in changed:
+            self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
+        self.settings_seq += 1
+        saved = self.save()
+        cam_changed = [k for k in CAMERA_KEYS if k in changed]
+        if cam_changed and self.cam.enabled:
+            self.cam.restart()  # new settings, from the top of the fallback ladder
+        text = ("nothing changed" if not changed else "changed " + ", ".join(k.replace("_", " ") for k in changed))
+        text += f" · saved to {self.a.settings}" if saved else " · NOT saved (see the log)"
+        if cam_changed and self.cam.enabled:
+            text += " · camera restarting"
+        if changed:
+            self.log("Settings: " + text)
+        return True, text
+
     def command(self, k: str, v=None):
         d, rover = self.drive, self.rover
         if k == "stop":
@@ -490,6 +673,10 @@ class App:
             self.log("EMERGENCY STOP", "w")
         elif k == "speed" and isinstance(v, (int, float)):
             d.speed = max(0.05, min(1.0, round(float(v), 2)))
+            if d.speed != self.a.speed:  # remembered for next time
+                self.a.speed = d.speed
+                self.settings_seq += 1
+                self.save()
         elif k == "latch":
             with d.lock:
                 d.latch = not d.latch
@@ -525,6 +712,9 @@ class App:
                     self.drive.held(cid, m.get("keys") or [])
                 elif t == "cmd":
                     self.command(m.get("k"), m.get("v"))
+                elif t == "settings":
+                    ok, text = self.apply_settings(m.get("v") or {})
+                    await ws.send_str(json.dumps({"t": "settings", "ok": ok, "text": text}))
                 elif t == "ping":
                     await ws.send_str(json.dumps({"t": "pong", "ts": m.get("ts")}))
         finally:
@@ -628,10 +818,28 @@ def main() -> None:
     ap.add_argument("--bitrate", type=int, default=20000, help="4K H.264 bitrate, kbit/s (default 20000)")
     ap.add_argument("--preview-size", type=int, nargs=2, default=[1920, 1080], metavar=("W", "H"),
                     help="browser feed resolution (default 1920 1080)")
+    ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
+                    help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
+    ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
     ap.add_argument("--preview-quality", type=int, default=75, help="browser feed JPEG quality (default 75)")
+    ap.add_argument("--settings", default=SETTINGS,
+                    help="settings file: what the page saves, used as the defaults here (default: settings.json "
+                         "next to this script). A flag given on the command line still wins.")
+    pre, _ = ap.parse_known_args()
+    saved, problems = load_settings(os.path.expanduser(pre.settings))
+    ap.set_defaults(**saved)
     args = ap.parse_args()
+    args.settings = os.path.expanduser(args.settings)
+    if args.fps > max_fps(args.record_size):
+        problems.append(f"fps {args.fps:g} is more than the camera can do at {args.record_size[0]}×"
+                        f"{args.record_size[1]}: using {max_fps(args.record_size)}")
+        args.fps = max_fps(args.record_size)
 
     log = WebLog()
+    if saved:
+        log(f"Settings loaded from {args.settings}")
+    for p in problems:
+        log(f"Settings: {p}", "w")
     rec = T.Recorder(args.out, log, layout=layout)
     log.rec = rec
     T.rover_statics(rec)
