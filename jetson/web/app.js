@@ -278,7 +278,7 @@ function renderRecording() {
   }
   $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
   $("recFile").title = r.path || r.outdir;
-  $("recVideo").innerHTML = r.active ? `${r.video} frames, 4K H.264 (+ .mp4 beside the .rrd)` : `<span class="dim">–</span>`;
+  $("recVideo").innerHTML = r.active ? `${r.video} frames, 4K H.264 in the .rrd` : `<span class="dim">–</span>`;
   $("recMarks").textContent = r.markers;
   const qCls = r.dropped ? "bad" : r.queue > r.qmax / 2 ? "warn" : "dim";
   $("recQueue").innerHTML = `<span class="${qCls}">${r.queue}/${r.qmax}${r.dropped ? `   dropped ${r.dropped}` : ""}</span>`;

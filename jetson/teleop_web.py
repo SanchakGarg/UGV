@@ -8,7 +8,7 @@ Same panels and keys as the terminal version, plus the live colour feed. Browser
 releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or SSH in between.
 
 Camera: the OAK's colour sensor runs two outputs at once, and the OAK's own hardware encoders do all the video work:
-  - 4K (3840x2160) -> H.264 encoder -> written as is into the recording (and a .h264 / .mp4 file next to it)
+  - 4K (3840x2160) -> H.264 encoder -> written as is into the .rrd recording
   - 1080p          -> JPEG encoder  -> passed on to the browser
 The Jetson never decodes or re-encodes a frame. Every browser only ever gets the newest JPEG, so a slow link drops
 frames instead of queueing them, and the recording runs on its own thread: neither can hold up the other or driving.
@@ -24,9 +24,7 @@ import asyncio
 import collections
 import json
 import os
-import shutil
 import signal
-import subprocess
 import threading
 import time
 
@@ -117,12 +115,9 @@ class Camera:
         self.running = True
         self.clock_offset = None
         # recording state, only touched by the camera thread
-        self.h264 = None          # open .h264 file while recording
-        self.h264_path = None
+        self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
         self.video_frames = 0
-        self.video_bytes = 0
-        self.remuxing = []        # threads turning finished .h264 files into .mp4
         rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
         threading.Thread(target=self._run, daemon=True, name="camera").start()
 
@@ -136,7 +131,6 @@ class Camera:
                 if str(e) != last_err:
                     self.log(f"Camera: {e}", "e")
                     last_err = str(e)
-            self._close_video()
             if self.running:
                 time.sleep(3)
 
@@ -159,43 +153,22 @@ class Camera:
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
         """One encoded 4K frame. Written only while recording, starting at a keyframe."""
         self._count("4k")
-        if self.rec.active:
-            if self.h264 is None:
-                self._open_video()
-            if self.wait_key:
-                if not keyframe:
-                    return
-                self.wait_key = False
-            self.h264.write(data)
-            self.video_frames += 1
-            self.video_bytes += len(data)
-            self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe),
-                           self._ts(t), block=True)
-        elif self.h264 is not None:
-            self._close_video()
+        if not self.rec.active:
+            self.video_path = None
+            return
+        if self.video_path != self.rec.path:  # a new recording: wait for its first keyframe
+            self.video_path, self.wait_key, self.video_frames = self.rec.path, True, 0
+        if self.wait_key:
+            if not keyframe:
+                return
+            self.wait_key = False
+        self.video_frames += 1
+        self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe),
+                       self._ts(t), block=True)
 
     def on_preview(self, jpeg: bytes) -> None:
         self._count("preview")
         self.preview.publish(jpeg)
-
-    def _open_video(self) -> None:
-        self.h264_path = self.rec.path[:-4] + "_rgb4k.h264"
-        self.h264 = open(self.h264_path, "wb", buffering=1 << 20)
-        self.wait_key = True
-        self.video_frames = self.video_bytes = 0
-
-    def _close_video(self) -> None:
-        if self.h264 is None:
-            return
-        self.h264.close()
-        self.h264 = None
-        path, frames, fps = self.h264_path, self.video_frames, self.a.fps
-        if frames == 0:
-            os.remove(path)
-            return
-        th = threading.Thread(target=remux, args=(path, fps, self.log), daemon=True)
-        th.start()
-        self.remuxing = [t for t in self.remuxing if t.is_alive()] + [th]
 
     # ---- the OAK
 
@@ -239,21 +212,6 @@ class Camera:
                 if not got:
                     time.sleep(0.003)
         self.status = "closed"
-
-
-def remux(path: str, fps: float, log) -> None:
-    """Wrap the raw H.264 in an .mp4 that any player opens (no re-encode). Needs ffmpeg; keeps the .h264 if absent."""
-    if shutil.which("ffmpeg") is None:
-        log(f"Saved {os.path.basename(path)} (install ffmpeg to also get an .mp4)")
-        return
-    mp4 = path[:-5] + ".mp4"
-    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", f"{fps:g}", "-i", path, "-c", "copy",
-                        mp4], capture_output=True, text=True)
-    if r.returncode == 0:
-        os.remove(path)
-        log(f"Saved {os.path.basename(mp4)}")
-    else:
-        log(f"Kept {os.path.basename(path)}: mp4 failed ({r.stderr.strip()[:120]})", "w")
 
 
 # --------------------------------------------------------------------------------------------- driving
@@ -553,11 +511,6 @@ def main() -> None:
         rec.stop()
         if cam is not None:
             cam.running = False
-            deadline = time.monotonic() + 3
-            while cam.h264 is not None and time.monotonic() < deadline:  # the camera thread closes it
-                time.sleep(0.05)
-            for th in cam.remuxing:
-                th.join(60)  # the .mp4 is written before we exit
 
     app = web.Application()
     app.router.add_get("/", app_state.index)

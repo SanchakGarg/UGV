@@ -37,9 +37,8 @@ python teleop_web.py --no-camera     # drive only
 - **Nothing waits on anything else.** Each browser only ever gets the newest frame, so a slow Wi-Fi link shows
   fewer frames instead of falling behind. The recording is written on its own thread, and drive commands go out on
   another.
-- **A recording** (`r`) is a `.rrd` with the 4K video (`camera/rgb`) and all the rover telemetry, plus
-  `..._rgb4k.mp4` next to it for any video player. The `.mp4` needs `ffmpeg` (`sudo apt install ffmpeg`); without
-  it you get a raw `.h264`. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK) and all
+  the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
 - Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
   `--bitrate 20000` (kbit/s), `--fps 24`, `--http-port 8000`.
 - The OAK on **USB 2** still works, because only compressed video crosses the cable. USB 3 gives more headroom.
