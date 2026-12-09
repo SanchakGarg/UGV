@@ -3,6 +3,7 @@
     python teleop_web.py                       # then open http://<jetson>:8000 (or http://localhost:8000)
     python teleop_web.py --record              # start recording straight away
     python teleop_web.py --no-camera           # drive only
+    python teleop_web.py --mesh-relay          # also carry ProxiMesh's mesh traffic to the Glyph (see README.md)
 
 Same panels and keys as the terminal version, plus the live colour feed. Browsers report real key presses and
 releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or SSH in between.
@@ -578,6 +579,9 @@ def main() -> None:
     ap.add_argument("--preview-size", type=int, nargs=2, default=[1920, 1080], metavar=("W", "H"),
                     help="browser feed resolution (default 1920 1080)")
     ap.add_argument("--preview-quality", type=int, default=75, help="browser feed JPEG quality (default 75)")
+    ap.add_argument("--mesh-relay", action="store_true",
+                    help="pass ProxiMesh mesh messages (UWB position, mesh status) between proximesh_ros on this "
+                         "machine (UDP 127.0.0.1:47830 / 47831) and the Glyph. Needs the glyph_mesh_zone firmware")
     args = ap.parse_args()
 
     log = WebLog()
@@ -585,6 +589,9 @@ def main() -> None:
     log.rec = rec
     T.rover_statics(rec)
     rover = T.Rover(args.port, args.baud, args.tel_hz, rec, log)
+    if args.mesh_relay:
+        from teleop_mesh_relay import TeleopMeshRelay  # imported here: without the flag nothing of it runs
+        rover.mesh_relay = TeleopMeshRelay(rover.send, log=log)
     drive = Drive(args, rover, rec, log)
     preview = Preview()
     cam = None if args.no_camera else make_camera(args, rec, log, preview)
@@ -604,6 +611,8 @@ def main() -> None:
 
     async def on_shutdown(app):
         drive.running = False
+        if rover.mesh_relay is not None:
+            rover.mesh_relay.stop()  # before the stop and disarm below: it sends nothing to the board after this
         drive.thread.join(0.5)
         for _ in range(3):
             rover.send({"t": "stop"})
@@ -611,6 +620,11 @@ def main() -> None:
         rec.stop()
         if cam is not None:
             cam.running = False
+        if rover.mesh_relay is not None:
+            try:  # slow_sends should be 0 (README.md); the terminal may be gone (SSH dropped)
+                print("Mesh relay:", json.dumps(rover.mesh_relay.stats()), flush=True)
+            except OSError:
+                pass
 
     app = web.Application()
     app.router.add_get("/", app_state.index)
