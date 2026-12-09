@@ -579,6 +579,7 @@ function fillSettings() {
   for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
+  form.nav_turn_flip.checked = v.nav_turn_flip;
   form.cam_on.checked = !v.no_camera;
   form.record.checked = v.record;
   formSeq = s.seq;
@@ -596,7 +597,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_explore: form.nav_explore.checked,
+    nav_explore: form.nav_explore.checked, nav_turn_flip: form.nav_turn_flip.checked,
   };
 }
 

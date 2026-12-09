@@ -218,8 +218,13 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
 
 - **Measure where the camera sits** on the rover and pass it: `--cam-xyz 0.15 0 0.10` (m: forward, left, up from
   the rover's middle). The camera's height above the floor is found on its own.
-- **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward. Tap one to the
-  left: the rover should turn left (it sends the same `drive` commands as the keys: `x` > 0 turns right).
+- **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward.
+- **Which way it turns is checked as it drives.** Navigation's turn commands assume a positive turn turns right (the
+  board's default mixing). Wheel wiring or the board's wheel positions can make a rover turn the other way; then
+  every goal would make it spin away, or back and forth with a goal behind it. While it turns on the spot it
+  compares the heading the camera sees with the turn it asked for, and after 45° the wrong way it reverses its
+  turns, says so in the log, and ticks *Settings → navigation → this rover turns the other way* so it's kept
+  (`--nav-turn-flip` does the same from the start).
 - **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no
   harder than the keys would at that speed. Start slow (20 %) in an open space with the e-stop
   to hand. If the rover doesn't turn on the spot at all, raise the Drive panel's speed a little (skid steer needs a
