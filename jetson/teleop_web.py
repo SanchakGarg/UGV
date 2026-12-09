@@ -918,7 +918,13 @@ class Drive:
             nxt += period
             if nxt < now:
                 nxt = now + period
-            time.sleep(max(0.0, nxt - time.monotonic()))
+            left = max(0.0, nxt - time.monotonic())
+            ev = getattr(self.nav, "cmd_ev", None)
+            if ev is None:
+                time.sleep(left)
+            elif ev.wait(left):  # navigation has a new command: send it now, not up to a tick later
+                ev.clear()
+                nxt = time.monotonic()
 
     def _tick(self, now: float):
         # A browser that went quiet (closed, asleep, network gone) holds nothing.

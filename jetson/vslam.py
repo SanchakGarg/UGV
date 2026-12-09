@@ -527,6 +527,11 @@ class Slam:
         self.lost_for = 0
         self.rng = np.random.default_rng(0)
         self.diag = None       # last frame's (IMU-vs-vision rotation °, jump m, inliers), when PnP found a pose
+        # Live, a frame's depth arrives after the frame (stereo takes longer). With defer_kf, a frame isn't held
+        # back for it: it's tracked at once, and if it should become a keyframe, that waits (pending_kf: t, pts,
+        # des, R_wc, p_wc, tol) until its depth is in. Only keyframes need depth; tracking matches against them.
+        self.defer_kf = False
+        self.pending_kf = None
 
     def depth_near(self, t, tol):
         return self.depth.near(t, tol)
@@ -578,6 +583,7 @@ class Slam:
                 return "waiting", 0, None, None
             return "start", 0, kf, Dt[0]
 
+        kf, D = self._pending(t)
         dt = max(t - self.t_prev, 1e-3)
         dR = self.imu.delta_cam(self.t_prev, t) if self.imu else np.eye(3)
         R_pred = self.R_wc @ dR
@@ -659,13 +665,34 @@ class Slam:
         moved = np.linalg.norm(self.p_wc - last.p_wc) > self.a.kf_dist \
             or angle_deg(last.R_wc.T @ self.R_wc) > self.a.kf_angle
         weak = mode != "visual" or inl_n < 80
-        kf, D = None, None
-        if moved or weak:
-            Dt = self.depth_near(t, self.a.sync if not (weak and self.lost_for > 3) else max(0.04, self.a.sync))
+        if (moved or weak) and kf is None and self.pending_kf is None:
+            tol = self.a.sync if not (weak and self.lost_for > 3) else max(0.04, self.a.sync)
+            Dt = self.depth_near(t, tol)
             if Dt is not None:
                 kf = self.make_kf(t, pts, des, Dt)
                 D = Dt[0] if kf is not None else None
+            elif self.defer_kf:
+                self.pending_kf = (t, pts, des, self.R_wc.copy(), self.p_wc.copy(), tol)
         return mode, inl_n, kf, D
+
+    def _pending(self, now_t):
+        """The keyframe waiting for its depth, made now if the depth is in (with the pose it had then)."""
+        if self.pending_kf is None:
+            return None, None
+        t, pts, des, R, p, tol = self.pending_kf
+        Dt = self.depth_near(t, tol)
+        if Dt is None:
+            if now_t - t > 0.5:  # its depth never came (dropped): the next frame that moves on tries again
+                self.pending_kf = None
+            return None, None
+        self.pending_kf = None
+        R0, p0 = self.R_wc, self.p_wc
+        self.R_wc, self.p_wc = R, p
+        try:
+            kf = self.make_kf(t, pts, des, Dt)
+        finally:
+            self.R_wc, self.p_wc = R0, p0
+        return kf, (Dt[0] if kf is not None else None)
 
 
 # ------------------------------------------------------------------------------------------ output

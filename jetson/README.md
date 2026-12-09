@@ -256,8 +256,16 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   overshoots: a 90° turn swings to 180° and back, and straight lines zigzag. So while it drives, navigation
   compares the turn it asked for with the turn the tracker saw and finds the delay and the turning rate; then it
   steers from where the heading *will be* once the commands already sent have acted. The panel's tracking line
-  shows it: `frame 80 ms old · turns start 0.45 s after the command (170°/s at full)`. Until it has seen a few turns
-  (or with `predict` off in `OPTIONS`) it steers from the last pose as before.
+  shows where the time goes: `delay: camera → Jetson 12 ms, waiting 3 ms, tracking 15 ms, command → wheels turning
+  350 ms (170°/s at full)`. Until it has seen a few turns (or with `predict` off in `OPTIONS`) it steers from the
+  last pose as before.
+- **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
+  depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
+  up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the
+  board and the motors: the board's *ramp* (`ctrl.ramp`, default 4 duty/s: a turn command reaches the motors over
+  ~0.1 s, a reversal over ~0.2 s), then the wheels getting a skid-steer rover to turn. Raise the ramp to 8-10 on
+  the board's settings page for a quicker response; don't turn it off (a reversal at full current can trip the
+  over-current stop, and jerks blur the camera).
 - **Why not the GPU:** depth is computed on the OAK and tracking takes the `ms/frame` shown in the panel (tens of
   ms), so the delay is in the camera pipeline and the motors, not in computing; a GPU wouldn't shorten it. Only if
   `ms/frame` climbs past ~60 would OpenCV's CUDA build help.

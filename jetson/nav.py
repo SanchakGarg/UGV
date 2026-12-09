@@ -705,6 +705,7 @@ class NavCore:
         self.imu = AnyImu(self.oak, self.bno)
         self.depth = DepthRing()
         self.slam = V.Slam(self.K, self.imu, self.depth, V.slam_options(sync=0.05), feat_w=o.feat_w)
+        self.slam.defer_kf = True  # track each frame as soon as it's in; only a new keyframe waits for its depth
         self.feat = V.Features(o.feat_w)
         self.grid = Grid(o.res)
         self.floor = Floor(o.cam_height)
@@ -754,6 +755,7 @@ class NavCore:
         self.resp_t = -1e9
         self.pose_t = 0.0
         self.age = 0.0                        # how old the newest frame was when it was used (s)
+        self.lat = None                       # (camera to the worker, held in the worker) for the last frame, s
 
 
     # ---- inputs
@@ -1037,6 +1039,9 @@ class NavCore:
         s.R_wc = R @ s.R_wc
         s.p_wc = R @ s.p_wc + t
         s.v = R @ s.v
+        if s.pending_kf is not None:
+            pt, pts, des, Rk, pk, tol = s.pending_kf
+            s.pending_kf = (pt, pts, des, R @ Rk, R @ pk + t, tol)
 
     def _yaw_of(self, R_wc_map, tilt=4.0):
         """The yaw turning the tracker's frame into the map's, given where the camera is on the map; None when the
@@ -1262,6 +1267,8 @@ class NavCore:
         s["trail"] = [[round(x, 2), round(y, 2)] for x, y in self.trail[-400:]]
         s["cmd"] = list(self.cmd)
         s["age"] = round(self.age * 1000)
+        if self.lat is not None:
+            s["lat"] = [round(self.lat[0] * 1000), round(self.lat[1] * 1000)]
         if self.resp is not None:
             s["resp"] = [round(self.resp[0], 2), round(math.degrees(-self.resp[1])), round(self.resp[2], 2)]
         s["front"] = None if self.front is None else round(self.front, 2)
@@ -1374,10 +1381,22 @@ def worker(inq, outq, opts: dict, *_):
             except Exception as e:
                 log(f"Navigation: {k}: {type(e).__name__}: {e}", "e")
         now = time.monotonic()
-        # The depth for a frame's moment comes later than the frame (stereo and PNG take longer), and the tracker
-        # needs both: hold each frame until the depth and IMU have caught up with it (at most 0.25 s).
-        while core is not None and frames and (now - frames[0][1] > 0.25 or not core.behind(frames[0][0][4])):
-            (_, data, w, h, t), _ = frames.popleft()
+        # Each frame is steered from as soon as it can be: once the IMU has caught up with it (its samples come in
+        # batches; at most 60 ms). Only the very first frame waits for its depth too (up to 0.25 s), as the tracker
+        # starts from it; after that a keyframe that needs depth waits for it on its own (Slam.defer_kf). When
+        # frames queue up (a slow step), only the newest is used: steering from an old one is steering late.
+        while core is not None and frames:
+            started = core.slam.R_wc is not None
+            ready = [i for i, (fm, rt) in enumerate(frames)
+                     if (now - rt > (0.06 if started else 0.25))
+                     or not (core.imu_behind(fm[4]) if started else core.behind(fm[4]))]
+            if not ready:
+                break
+            for _ in range(ready[-1]):
+                frames.popleft()
+                dropped += 1
+            (_, data, w, h, t), rt = frames.popleft()
+            core.lat = (rt - t, now - rt)  # camera to here, and held here
             try:
                 y, x = core.step(t, nv12_to_bgr(data, w, h), now)
             except Exception as e:  # keep going: one bad frame mustn't end navigation
@@ -1546,6 +1565,7 @@ class NavLink:
         self.takeover_t = 0.0
         import threading
         self.lock = threading.Lock()
+        self.cmd_ev = threading.Event()  # set when a new drive command comes in: the drive loop sends it at once
 
     @property
     def active(self) -> bool:
@@ -1622,6 +1642,7 @@ class NavLink:
             k = m[0]
             if k == "cmd":
                 self.cmd, self.cmd_t = (m[1], m[2]), m[3]
+                self.cmd_ev.set()
             elif k == "status":
                 self.status = m[1]
             elif k == "map":
