@@ -39,18 +39,25 @@
     <section class="panel cam" style="--c: var(--lavender)">
       <h2><span class="emo">📷</span> Camera</h2>
       <div class="feed">
-        <img id="feed" alt="">
-        <div id="feedEmpty" class="feed-empty"><span>📷</span>no camera feed yet</div>
+        <video id="feed" muted autoplay playsinline disablepictureinpicture></video>
+        <div id="feedEmpty" class="feed-empty"><span id="feedEmo">📷</span><b id="feedMsg">no camera feed yet</b>
+          <small id="feedSub"></small></div>
         <div class="feed-tags">
-          <span id="feedRec" class="tag rec hidden">● REC 4K</span>
+          <span id="feedRec" class="tag rec hidden">● REC</span>
           <span id="feedRes" class="tag"></span>
         </div>
       </div>
       <div class="row"><span class="k">status</span><span id="camStatus" class="v">–</span></div>
       <div class="row fpsrow">
-        <span class="k">4k</span><span id="fps4k" class="v num">—</span>
-        <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
+        <span class="k">video</span><span id="fps4k" class="v num">—</span>
+        <span class="k">watching</span><span id="fpsView" class="v num">—</span>
+        <span class="k">depth</span><span id="fpsDepth" class="v num">—</span>
         <span class="k">record</span><span id="camRec" class="v dim">–</span>
+      </div>
+      <div class="buttons cam-btns">
+        <button id="btnView" class="btn">🙈 hide live view <kbd>v</kbd></button>
+        <button id="btnCamRestart" class="btn">🔄 restart camera</button>
+        <button id="btnCamOn" class="btn green hidden">📷 turn camera on</button>
       </div>
     </section>
 
@@ -77,7 +84,7 @@
           <span><kbd>space</kbd> stop</span><span><kbd>l</kbd> hold / latch</span>
           <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
           <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
-          <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span>
+          <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span><span><kbd>v</kbd> hide / show live view</span>
         </div>
       </section>
     </div>
@@ -134,6 +141,38 @@
         <button id="btnStop" class="btn">✋ stop <kbd>space</kbd></button>
         <button id="btnEstop" class="btn red">🛑 E-STOP <kbd>x</kbd></button>
       </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="panel settings" style="--c: var(--lavender)">
+      <h2><span class="emo">⚙️</span> Settings</h2>
+      <form id="settings" autocomplete="off" novalidate>
+        <div class="sgroup">📷 camera <small>(applying restarts it)</small></div>
+        <label>max fps <span><input name="fps" type="number" min="1" step="1"> <small id="fpsMax"></small></span></label>
+        <label>resolution <select name="record_size"></select></label>
+        <label>bitrate <span><input name="bitrate" type="number" min="2000" max="50000" step="1000"> <small>kbit/s</small></span></label>
+        <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour; runs only while recording)</label>
+        <label>depth fps <span><input name="depth_fps" type="number" min="1" max="30" step="1"> <small>max 30</small></span></label>
+        <label>depth style <select name="depth_preset"></select></label>
+        <label class="check"><input name="depth_close" type="checkbox"> close range: depth from ~20 cm, not ~35 (more work for the OAK)</label>
+        <div class="sgroup">🕹️ driving</div>
+        <label>speed <span><input name="speed" type="range" min="0.05" max="1" step="0.05">
+          <small data-show="speed" data-pct></small></span></label>
+        <label>turn scale <span><input name="turn" type="range" min="0.1" max="2" step="0.05">
+          <small data-show="turn"></small></span></label>
+        <label>command rate <span><input name="rate" type="number" min="5" max="50" step="1"> <small>Hz</small></span></label>
+        <label>key timeout <span><input name="client_timeout" type="number" min="0.2" max="2" step="0.1"> <small>s</small></span></label>
+        <label>telemetry <span><input name="tel_hz" type="number" min="1" max="50" step="1"> <small>Hz</small></span></label>
+        <div class="sgroup">🚀 when it starts</div>
+        <label class="check"><input name="cam_on" type="checkbox"> camera on</label>
+        <label class="check"><input name="record" type="checkbox"> start recording straight away</label>
+        <label>save to <input name="out" type="text" spellcheck="false"></label>
+        <div class="buttons">
+          <button id="btnSave" class="btn green" type="submit">💾 save &amp; apply</button>
+          <button id="btnRevert" class="btn" type="button">↩️ undo edits</button>
+        </div>
+        <div id="settingsMsg" class="smsg dim"></div>
+      </form>
     </section>
 
     <!-- LOG -->

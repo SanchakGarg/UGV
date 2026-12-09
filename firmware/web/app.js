@@ -139,7 +139,13 @@ class MockLink {
       const d = s.duty[i], step = c.ctrl.ramp * dt;
       s.duty[i] = d < tgt ? Math.min(d + step, tgt) : Math.max(d - step, tgt);
     }
-    if (this.hz) this.h.msg(this.tel());
+    if (this.hz) {
+      const tel = this.tel();
+      const j = this.jet || { rec: false, pend: false };
+      tel.host = { rec: j.rec, pend: j.pend, secs: j.rec ? Math.floor((performance.now() - j.t0) / 1000) : 0,
+        cam: j.rec || j.pend ? (j.pend ? 'start' : 'on') : 'rest', depth: true, msg: 'pretend Jetson', age: 120 };
+      this.h.msg(tel);
+    }
   }
 
   tel() {
@@ -219,6 +225,14 @@ class MockLink {
         this.reply({ t: 'log', l: 'i', ms: 0, msg: 'This is a demo: a pretend rover in your browser. Nothing here moves a real robot.' });
         break;
       case 'ping': this.reply({ t: 'pong', id: m.id }); break;
+      case 'rec': { // a pretend Jetson: the camera takes 2 s to start, like the real one
+        const j = this.jet || (this.jet = { rec: false, pend: false, t0: 0 });
+        if (j.rec) Object.assign(j, { rec: false, pend: false });
+        else if (j.pend) j.pend = false;
+        else { j.pend = true; setTimeout(() => { if (j.pend) Object.assign(j, { pend: false, rec: true, t0: performance.now() }); }, 2000); }
+        ack(true);
+        break;
+      }
       case 'arm': Object.assign(s, { arm: true, es: false, why: '', last: performance.now() }); break;
       case 'disarm': s.arm = false; break;
       case 'stop': s.target = [0, 0, 0, 0]; break;
@@ -452,6 +466,11 @@ function initSafety() {
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
 
   $('#stopBtn').addEventListener('click', estop);
+  $('#jetBtn').addEventListener('click', () => {
+    const h = S.tel && S.tel.host;
+    if (!h) return toast('No recorder: is teleop_web.py running on the Jetson?', 'e');
+    send({ t: 'rec', v: 'toggle' });
+  });
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && !isTyping(e.target) && e.target.id !== 'armBtn') { e.preventDefault(); estop(); }
   });
@@ -609,6 +628,29 @@ function applyInfo() {
   $('#yBuilt').textContent = i.built;
 }
 
+/* ================================================================ Jetson recorder */
+// The Jetson's teleop_web.py reports its camera and recording twice a second; the board passes that on in
+// telemetry as `host` while it's fresh. The chip in the top bar shows it and starts / stops a recording.
+let jetSeen = false;
+function renderJetson(h) {
+  const b = $('#jetBtn');
+  if (h) jetSeen = true;
+  b.hidden = !jetSeen;  // no Jetson ever: no chip
+  if (!jetSeen) return;
+  const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const CAM = { off: 'camera off', rest: 'camera resting', start: 'camera starting…', on: 'camera on', err: 'camera error' };
+  let state, main, sub;
+  if (!h) [state, main, sub] = ['gone', 'Jetson', 'not responding'];
+  else if (h.rec) [state, main, sub] = ['rec', `REC ${mmss(h.secs || 0)}`, h.cam === 'on' ? (h.depth ? 'camera + depth' : 'camera') : CAM[h.cam] || ''];
+  else if (h.pend) [state, main, sub] = ['pend', 'Starting…', 'waiting for the camera'];
+  else [state, main, sub] = ['idle', 'Record', CAM[h.cam] || h.cam || ''];
+  b.dataset.state = state;
+  b.disabled = state === 'gone';
+  $('#jetMain').textContent = main;
+  $('#jetSub').textContent = sub;
+  b.title = h && h.msg ? `${h.msg}${h.file ? ` · ${h.file}` : ''}` : b.title;
+}
+
 /* ================================================================ telemetry → screen */
 let telDirty = false;
 function onTelemetry() { telDirty = true; }
@@ -624,6 +666,7 @@ function renderTelemetry() {
   armBtn.setAttribute('aria-pressed', String(t.arm));
   $('#armLabel').textContent = t.arm ? (t.fs ? 'Armed, waiting' : 'Armed') : (t.es ? 'Hold to reset' : 'Hold to arm');
   $('#estopBanner').hidden = !t.es;
+  renderJetson(t.host);
   $('#estopWhy').textContent = t.why || '';
   if (t.pw && t.pw.ok) {
     $('#battV').textContent = `${fx(t.pw.v)} V`;

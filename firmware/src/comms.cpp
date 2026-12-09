@@ -56,6 +56,14 @@ static uint32_t pendingApply = 0;
 static uint32_t restartAt = 0;
 static bool i2cScanWanted = false;
 
+// A computer on USB or the UART running the camera and recorder (the Jetson's teleop_web.py). It sends "host"
+// status about twice a second; the web page shows it and can ask it to start or stop a recording ("rec").
+static JsonDocument hostDoc;     // its latest status, without "t"
+static uint32_t hostMs = 0;      // when it arrived
+static Src hostSrc = SRC_NONE;   // the link it came on
+static const uint32_t HOST_FRESH_MS = 3000;
+static bool hostFresh() { return hostMs && millis() - hostMs < HOST_FRESH_MS; }
+
 // main loop rate, and its longest gap in the last second (how late commands can be picked up)
 static uint32_t loopCount = 0, loopHz = 0, loopT0 = 0, loopLast = 0, loopGap = 0, loopGapOut = 0;
 
@@ -234,6 +242,11 @@ static void buildTel(String& s) {
   sy["ws"] = web::clientCount();
 
   script::telemetry(d["scr"].to<JsonObject>());
+
+  if (hostFresh()) {  // only while the computer is talking: a stale "recording" would mislead
+    d["host"] = hostDoc.as<JsonObjectConst>();
+    d["host"]["age"] = millis() - hostMs;
+  }
 
   s = "";
   serializeJson(d, s);
@@ -438,6 +451,34 @@ static void handle(JsonObjectConst c, const Reply& r) {
     JsonDocument d;
     script::uiDoc(d);
     sendDoc(r, d);
+  } else if (!strcmp(t, "host")) {
+    // status from the computer on USB / UART: no reply, it repeats twice a second
+    if (r.src == SRC_USB || r.src == SRC_UART) {
+      hostDoc.clear();
+      for (JsonPairConst kv : c)
+        if (strcmp(kv.key().c_str(), "t")) hostDoc[kv.key()] = kv.value();
+      hostMs = millis();
+      hostSrc = r.src;
+    }
+  } else if (!strcmp(t, "rec")) {
+    // start / stop the computer's recording, e.g. from the web page
+    const char* v = c["v"] | "toggle";
+    if (strcmp(v, "toggle") && strcmp(v, "start") && strcmp(v, "stop")) {
+      ack(r, t, false, "v must be toggle, start or stop");
+    } else if (!hostFresh()) {
+      ack(r, t, false, "No recorder on USB: is teleop_web.py running on the Jetson?");
+    } else {
+      JsonDocument d;
+      d["t"] = "host_cmd";
+      d["k"] = "rec";
+      d["v"] = v;
+      d["from"] = srcName(r.src);
+      String s;
+      serializeJson(d, s);
+      if (hostSrc == SRC_UART) uartWrite(s);
+      else usbWrite(s);
+      ack(r, t, true);
+    }
   } else if (!strcmp(t, "cli")) {
     String out;
     Reply cap{r.src, r.client, &out};
