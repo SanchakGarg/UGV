@@ -89,6 +89,8 @@ document.addEventListener("keydown", (e) => {
     case "h": cmd("nav", "home"); break;
     case "-": case "_": cmd("speed", speed - 0.05); break;
     case "=": case "+": cmd("speed", speed + 0.05); break;
+    case "[": case "{": cmd("turn_speed", (st ? st.drive.turn_speed : 0.4) - 0.05); break;
+    case "]": case "}": cmd("turn_speed", (st ? st.drive.turn_speed : 0.4) + 0.05); break;
     default:
       if (/^[0-9]$/.test(k)) cmd("speed", k === "0" ? 1 : Number(k) / 10);
   }
@@ -365,6 +367,9 @@ function renderDrive() {
   $("valX").textContent = fmt(d.cmd[1]);
   gauge($("speedGauge"), d.speed, 25, "var(--cyan)");
   $("speedVal").textContent = `${Math.round(d.speed * 100)}%`;
+  gauge($("turnGauge"), d.turn_speed, 25, "var(--lavender)");
+  $("turnVal").textContent = `${Math.round(d.turn_speed * 100)}%` +
+    (st.nav && st.nav.resp ? ` · ~${Math.round(st.nav.resp[1] * d.turn_speed)}°/s` : "");
   $("mode").innerHTML = d.latch
     ? `${badge("LATCH", "yellow")} <span class="dim">keys keep driving until space</span>`
     : `${badge("HOLD", "cyan")} <span class="dim">drives while a key is held</span>`;
@@ -576,7 +581,7 @@ function fillSettings() {
   form.focus_mode.value = typeof v.focus === "number" ? "manual" : v.focus;
   form.focus_lens.value = typeof v.focus === "number" ? v.focus : 120;
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
-  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out", "nav_turn"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn_speed", "rate", "client_timeout", "tel_hz", "out", "nav_turn"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
@@ -593,7 +598,7 @@ function readSettings() {
     fps: num("fps"), record_size: form.record_size.value.split("x").map(Number),
     bitrate: num("bitrate"), video: form.video.checked, depth: form.depth.checked, depth_fps: num("depth_fps"),
     depth_preset: form.depth_preset.value, depth_close: form.depth_close.checked,
-    focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
+    focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn_speed: num("turn_speed"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
     nav_explore: form.nav_explore.checked, nav_turn: num("nav_turn"),
@@ -603,7 +608,7 @@ function readSettings() {
 function showRanges() {
   for (const el of form.querySelectorAll("[data-show]")) {
     const v = Number(form[el.dataset.show].value);
-    el.textContent = "pct" in el.dataset ? `${Math.round(v * 100)}%` : v.toFixed(["turn", "nav_turn"].includes(el.dataset.show) ? 2 : 0);
+    el.textContent = "pct" in el.dataset ? `${Math.round(v * 100)}%` : v.toFixed(["nav_turn"].includes(el.dataset.show) ? 2 : 0);
   }
 }
 
@@ -904,3 +909,12 @@ $("navGotoForm").onsubmit = (e) => {
   cmd("nav", { op: "goto", x, y });
 };
 $("btnNavCancel").onclick = () => cmd("nav", "clear");
+
+// click (or tap) a Drive gauge to set it: the left end is 5 %, the right end 100 %
+for (const [id, name] of [["speedGauge", "speed"], ["turnGauge", "turn_speed"]]) {
+  $(id).addEventListener("click", (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const f = Math.max(0.05, Math.min(1, Math.ceil(((e.clientX - r.left) / r.width) * 20) / 20));
+    cmd(name, f);
+  });
+}

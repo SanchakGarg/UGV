@@ -53,7 +53,7 @@ OPTIONS = dict(
     obst_min=0.06,       # higher than this above the floor is an obstacle
     cam_height=None,     # camera above the floor; None: found from the depth
     speed=0.35,          # drive command when going straight
-    turn=0.5,            # largest turn command
+    turn_speed=0.4,      # largest turn command: the page's turn speed (Drive panel), like the keys
     min_turn=0.30,       # smallest turn command that turns the rover on the spot
     k_turn=0.5,          # turn command per radian of heading error: half of 1.0, because the pose arrives late (camera,
                          # depth, tracking, the drive loop, the motors' ramp: a few tenths of a second) and a strong
@@ -68,7 +68,6 @@ OPTIONS = dict(
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
     rover_len=0.36, rover_width=0.25,
-    turn_scale=1.0,      # the page's turn scale: navigation's turns are capped at speed * turn_scale, like the keys
     predict=True,        # steer from the heading the commands already sent will lead to (needs a measured delay)
 )
 HIT, MISS, L_MIN, L_MAX = 0.85, -0.4, -2.0, 3.5
@@ -471,7 +470,7 @@ class Follower:
             # or it swaps every frame and wiggles in place
             if not self.spin or abs(err) < math.radians(120):
                 self.spin = 1 if err > 0 else -1
-            t = max(o.min_turn, min(o.turn, o.k_turn * abs(err)))
+            t = max(o.min_turn, min(o.turn_speed, o.k_turn * abs(err)))
             return 0.0, -self.spin * t, dgoal, "turning"
         self.spin = 0
         v = o.speed * max(0.3, math.cos(err)) * min(1.0, 0.35 + dgoal / 1.0)
@@ -481,7 +480,7 @@ class Follower:
                 v, why = 0.0, f"blocked: something {front:.2f} m ahead"
             elif front < o.slow_dist:
                 v *= 0.4 + 0.6 * (front - o.stop_dist) / (o.slow_dist - o.stop_dist)
-        x_cmd = float(np.clip(-o.k_turn * err, -o.turn, o.turn))
+        x_cmd = float(np.clip(-o.k_turn * err, -o.turn_speed, o.turn_speed))
         if v == 0.0 and abs(x_cmd) < o.min_turn and abs(err) > math.radians(8):
             x_cmd = -math.copysign(o.min_turn, err)
         return v, x_cmd, dgoal, why
@@ -849,9 +848,9 @@ class NavCore:
         else:
             self.lost_since = None
         v, w = self.decide(now)
-        # the page caps the speed and the turn (speed * turn scale) anyway: do it here, so the commands remembered
-        # below are the ones the board really gets
-        f = min(1.0, self.o.speed / max(abs(v), 1e-6), self.o.speed * self.o.turn_scale / max(abs(w), 1e-6))
+        # the page caps the speed and the turn speed anyway: do it here, so the commands remembered below are the
+        # ones the board really gets (both scaled by the same factor, so the rover keeps to the same arc)
+        f = min(1.0, self.o.speed / max(abs(v), 1e-6), self.o.turn_speed / max(abs(w), 1e-6))
         self.cmd = (round(v * f, 3), round(w * f, 3))
         self.cmd_hist.append((now, self.cmd[1], self.goal is not None and self.state == "driving"))
         while self.cmd_hist and now - self.cmd_hist[0][0] > 15:

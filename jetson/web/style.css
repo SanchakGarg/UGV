@@ -284,3 +284,4 @@ kbd {
 .lg-path { background: #3caaff; } .lg-trail { background: #e63c32; }
 .btn.navon { background: #ffeef1; border-color: #ffc9d2; color: #d2334c; box-shadow: 0 3px 0 #ffc9d2; }
 #settings .shint { display: block; margin: -2px 0 8px; font-size: 12px; line-height: 1.35; }
+.gauge.set { cursor: pointer; }

@@ -81,6 +81,10 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   passes the tap to the Jetson over the USB cable (`rec` → `host_cmd`), and the Jetson reports back twice a second
   (`host`). If the Jetson stops answering, the chip greys out to *Jetson · not responding* within 3 s. Older
   firmware just doesn't show the chip; the Log here says once that it needs flashing.
+- **Speed and turn speed:** the Drive panel has both. Click a gauge to set it, or use the keys: `1`-`9`, `0` and
+  `-` `+` for speed, `[` `]` for turn speed (how hard `a`/`d` turn, 5 % a step, separate from the forward speed).
+  Once navigation has measured the rover's turning, the turn speed also shows in °/s. Both are saved, and
+  navigation never goes faster than either (`--turn-speed 0.4` at start).
 - **Navigation:** *Navigate* panel, `n` to turn it on, then tap the map to send the rover there; `h` drives back to
   where navigation started. The rover's own page has a *Nav* chip for it too. See
   [Navigation](#navigation-go-to-a-point-navpy) below.
@@ -118,11 +122,11 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   needed: depth only starts the stereo cameras, video only starts the colour camera and encoder, and with both off
   a recording is telemetry only and the camera isn't started for it. The live web view still works with video off.
 - **Settings panel.** Max fps, resolution, bitrate, depth and depth fps, speed,
-  turn scale, command rate, key timeout, telemetry rate, whether the camera is on and recording starts at launch,
+  turn speed, command rate, key timeout, telemetry rate, whether the camera is on and recording starts at launch,
   and the recordings folder. *Save & apply* checks the values, applies them now (camera settings restart the
   camera), and saves them to `jetson/settings.json`. The next start uses that file as its defaults. A flag on the
-  command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
-  keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
+  command line still wins for that run, and `--settings other.json` uses another file. Speed and turn speed
+  changes from the keys or the Drive panel are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
   `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--no-nav-explore`,
   `--maps ~/ugv_maps` (where navigation maps are saved), `--nav-turn 0.5` (steering strength), `--http-port 8000`.
@@ -242,11 +246,11 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
 - **Why not the GPU:** depth is computed on the OAK and tracking takes the `ms/frame` shown in the panel (tens of
   ms), so the delay is in the camera pipeline and the motors, not in computing; a GPU wouldn't shorten it. Only if
   `ms/frame` climbs past ~60 would OpenCV's CUDA build help.
-- **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no
-  harder than the keys would at that speed. Start slow (20 %) in an open space with the e-stop
-  to hand. If the rover doesn't turn on the spot at all, raise the Drive panel's speed a little (skid steer needs a
-  push to start turning: navigation turns with at least `min_turn` in `OPTIONS` at the top of `nav.py`, but never
-  more than the speed allows); if it still overshoots its turns, lower the steering strength.
+- **Speed:** navigation drives at the **Drive panel's speed and turn speed** and never faster: forward up to the
+  speed, turning up to the turn speed. Start slow (20 %) in an open space with the e-stop to hand. If the rover
+  doesn't turn on the spot at all, raise the turn speed a little (skid steer needs a push to start turning:
+  navigation turns with at least `min_turn` in `OPTIONS` at the top of `nav.py`, but never more than the turn
+  speed allows); if it turns too fast or still overshoots, lower the turn speed or the steering strength.
 
 **What it can't do (yet)**
 

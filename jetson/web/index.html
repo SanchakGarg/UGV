@@ -163,7 +163,8 @@
       <h2><span class="emo">🕹️</span> Drive</h2>
       <div class="row"><span class="k">throttle</span><span class="sbar" id="barY"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valY" class="v num strong"></span></div>
       <div class="row"><span class="k">turn</span><span class="sbar" id="barX"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valX" class="v num strong"></span></div>
-      <div class="row"><span class="k">speed</span><span class="gauge" id="speedGauge"></span><span id="speedVal" class="v num strong"></span></div>
+      <div class="row"><span class="k">speed</span><span class="gauge set" id="speedGauge" title="click to set"></span><span id="speedVal" class="v num strong"></span></div>
+      <div class="row"><span class="k">turn speed</span><span class="gauge set" id="turnGauge" title="click to set"></span><span id="turnVal" class="v num strong"></span></div>
       <div class="row"><span class="k">mode</span><span id="mode" class="v"></span></div>
       <div class="padwrap">
         <div class="pad" id="pad">
@@ -174,6 +175,7 @@
         <div class="padhint dim">
           <div>hold keys or press the pad</div>
           <div>w+a / w+d to arc</div>
+          <div><kbd>-</kbd> <kbd>+</kbd> speed · <kbd>[</kbd> <kbd>]</kbd> turn</div>
           <div><kbd>space</kbd> stop</div>
           <div><kbd>x</kbd> E-STOP</div>
         </div>
@@ -209,8 +211,8 @@
         <div class="sgroup">🕹️ driving</div>
         <label>speed <span><input name="speed" type="range" min="0.05" max="1" step="0.05">
           <small data-show="speed" data-pct></small></span></label>
-        <label>turn scale <span><input name="turn" type="range" min="0.1" max="2" step="0.05">
-          <small data-show="turn"></small></span></label>
+        <label>turn speed <span><input name="turn_speed" type="range" min="0.05" max="1" step="0.05">
+          <small data-show="turn_speed" data-pct></small></span></label>
         <label>command rate <span><input name="rate" type="number" min="5" max="50" step="1"> <small>Hz</small></span></label>
         <label>key timeout <span><input name="client_timeout" type="number" min="0.2" max="2" step="0.1"> <small>s</small></span></label>
         <label>telemetry <span><input name="tel_hz" type="number" min="1" max="50" step="1"> <small>Hz</small></span></label>

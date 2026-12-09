@@ -206,7 +206,7 @@ EDITABLE = {
     "depth_close": bool,
     "focus": _focus,
     "speed": _num(float, 0.05, 1.0),
-    "turn": _num(float, 0.1, 2.0),
+    "turn_speed": _num(float, 0.05, 1.0),
     "rate": _num(float, 5, 50),
     "client_timeout": _num(float, 0.2, 2.0),
     "tel_hz": _num(int, 1, 50),
@@ -864,6 +864,7 @@ class Drive:
         self.lock = threading.Lock()
         self.clients = {}            # client id -> (set of held keys, time of its last message)
         self.speed = args.speed
+        self.turn_speed = args.turn_speed
         self.latch = False
         self.latched = (0.0, 0.0)
         self.dir = (0.0, 0.0)
@@ -932,7 +933,7 @@ class Drive:
             x = sum(T.DRIVE[k][1] for k in held)
             self.dir = (max(-1.0, min(1.0, y)), max(-1.0, min(1.0, x)))
         y = self.dir[0] * self.speed
-        x = self.dir[1] * self.speed * self.a.turn
+        x = self.dir[1] * self.turn_speed
         human = bool(y or x)
         auto = None
         if self.nav is not None and self.nav.active:
@@ -944,10 +945,10 @@ class Drive:
                 self.nav.takeover("driven from the Jetson's page")
                 auto = None
         if auto is not None:
-            # never faster than the speed set on the page: forward up to `speed`, turning up to what the keys
-            # would turn, both scaled by the same factor so the rover keeps to the same arc
+            # never faster than set on the page: forward up to `speed`, turning up to `turn_speed`, both scaled by
+            # the same factor so the rover keeps to the same arc
             y, x = auto
-            f = min(1.0, self.speed / max(abs(y), 1e-6), self.speed * self.a.turn / max(abs(x), 1e-6))
+            f = min(1.0, self.speed / max(abs(y), 1e-6), self.turn_speed / max(abs(x), 1e-6))
             y, x = y * f, x * f
         self.auto = auto is not None
         if y or x:
@@ -1033,7 +1034,7 @@ class App:
             "t": "state",
             "rover": {"connected": r.connected, "port": r.port, "hz": round(r.tel_hz_seen, 1), "tel": t},
             "nav": self.nav.page_status(),
-            "drive": {"cmd": d.cmd, "dir": d.dir, "speed": d.speed, "latch": d.latch, "auto": d.auto,
+            "drive": {"cmd": d.cmd, "dir": d.dir, "speed": d.speed, "turn_speed": d.turn_speed, "latch": d.latch, "auto": d.auto,
                       "rate": round(d.send_rate, 1), "gap": round(d.worst_gap() * 1000),
                       "failsafe": d.fs_events, "target": self.a.rate,
                       "drivers": sum(1 for k, _ in d.clients.values() if k)},
@@ -1175,9 +1176,9 @@ class App:
             return False, f"fps: at most {max_fps(size)} when recording {size[0]}×{size[1]}"
         for k, v in changed.items():
             setattr(self.a, k, v)
-        if "speed" in changed or "turn" in changed:
-            self.drive.speed = self.a.speed
-            self.nav.set_options(speed=self.a.speed, turn_scale=self.a.turn)
+        if "speed" in changed or "turn_speed" in changed:
+            self.drive.speed, self.drive.turn_speed = self.a.speed, self.a.turn_speed
+            self.nav.set_options(speed=self.a.speed, turn_speed=self.a.turn_speed)
         if "tel_hz" in changed:
             self.rover.tel_hz = self.a.tel_hz
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
@@ -1220,6 +1221,13 @@ class App:
             self.nav.set_options(speed=d.speed)  # navigation cruises at the page's speed too
             if d.speed != self.a.speed:  # remembered for next time
                 self.a.speed = d.speed
+                self.settings_seq += 1
+                self.save()
+        elif k == "turn_speed" and isinstance(v, (int, float)):
+            d.turn_speed = max(0.05, min(1.0, round(float(v), 2)))
+            self.nav.set_options(turn_speed=d.turn_speed)  # navigation turns no harder either
+            if d.turn_speed != self.a.turn_speed:
+                self.a.turn_speed = d.turn_speed
                 self.settings_seq += 1
                 self.save()
         elif k == "latch":
@@ -1437,7 +1445,8 @@ def main() -> None:
     ap.add_argument("--tel-hz", type=int, default=20, help="board telemetry rate (default 20)")
     ap.add_argument("--rate", type=float, default=20, help="drive command rate, Hz (default 20)")
     ap.add_argument("--speed", type=float, default=0.4, help="starting speed, 0-1 (default 0.4)")
-    ap.add_argument("--turn", type=float, default=1.0, help="turn input scale, on top of the board's ctrl.turn")
+    ap.add_argument("--turn-speed", type=float, default=0.4,
+                    help="starting turn speed, 0-1: the turn command a/d send, on top of the board's ctrl.turn (default 0.4)")
     ap.add_argument("--client-timeout", type=float, default=0.5,
                     help="s without a message from a browser before its keys count as released (default 0.5)")
     ap.add_argument("--out", default="~/ugv_recordings", help="folder for recordings")
@@ -1499,7 +1508,7 @@ def main() -> None:
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
     nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore, "k_turn": args.nav_turn,
-                                        "turn_scale": args.turn}, maps=args.maps)
+                                        "turn_speed": args.turn_speed}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
