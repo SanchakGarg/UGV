@@ -108,6 +108,13 @@ the same length as upstream, and differs only in the ELF hash field, the image c
 (65 bytes); all 834 non-debug ELF sections have the same sizes. `glyph_mesh_zone` is now 1,320,577 B flash (67.2 %)
 and 64,384 B RAM: +38,848 B and +2,872 B over the default image.
 
+On upstream `main` at `55da3de`, which adds the `ugv.local` name and 2a860e4 (a missing BNO055 or INA226 is searched
+for 3 times, then left alone), checked the same way: the default image is 1,282,197 B flash and 61,520 B RAM, the same
+as upstream's own build, and again differs from it only in those 65 bytes. The six loadable sections with contents are
+byte-identical, and all 836 non-debug ELF sections have the same sizes and addresses. `glyph_mesh` is 1,321,001 B and
+`glyph_mesh_zone` 1,321,025 B flash (67.2 %), both 64,384 B RAM: +38,828 B and +2,864 B over the default image.
+`glyph`, `glyph_ota`, `glyph_mesh` and `glyph_mesh_zone` build with no warnings (espressif32 6.13.0).
+
 ### Function checklist
 
 Default `glyph`: every item below is unaffected because the image has the same loadable content as before (above).
@@ -133,7 +140,8 @@ A Glyph S3 with no carrier board: no motor drivers and no sensors, so the I2C bu
 run is 180 s with, at the same time: telemetry at 20 Hz, `ping` at 20 Hz and `drive` at 20 Hz (armed) on the USB JSON
 link; about 100 mesh frames/s received (a ProxiMesh node injecting 50 position frames/s, its relays, and the
 coordinator's heartbeats); no web client. Figures from the existing telemetry (`sys.ctl.*`, `sys.hz`, `sys.heap`) and
-`ping` round trips seen from the host.
+`ping` round trips seen from the host. These runs used images built on `030366f` and have not been repeated on
+`55da3de`, where a bare Glyph stops probing for its missing sensors after 3 tries, so its I2C errors stop too.
 
 First, one run each: upstream `glyph` and the mesh image before `pos`. Both held 1000 Hz with no failsafe; longest gap
 between motor steps 1715 µs (upstream) and 1635 µs (mesh), 99th percentile 1662 and 1631 µs; main loop about 420 Hz in
