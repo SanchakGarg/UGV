@@ -80,6 +80,7 @@ document.addEventListener("keydown", (e) => {
     case "l": cmd("latch"); break;
     case "r": cmd("rec"); break;
     case "m": cmd("marker"); break;
+    case "v": cmd("camera", st && st.cam && st.cam.on ? "off" : "on"); break;
     case "-": case "_": cmd("speed", speed - 0.05); break;
     case "=": case "+": cmd("speed", speed + 0.05); break;
     default:
@@ -109,6 +110,8 @@ $("btnStop").onclick = () => { releaseAll(); cmd("stop"); };
 $("btnEstop").onclick = () => { releaseAll(); cmd("estop"); };
 $("btnRec").onclick = () => cmd("rec");
 $("btnMark").onclick = () => cmd("marker");
+$("btnCam").onclick = () => cmd("camera", st && st.cam && st.cam.on ? "off" : "on");
+$("btnCamRestart").onclick = () => cmd("camera", "restart");
 for (const b of document.querySelectorAll("button")) b.addEventListener("keydown", (e) => {
   if (e.key === " " || e.key === "Enter") e.preventDefault(); // space is stop, not "click the focused button"
 });
@@ -117,8 +120,7 @@ for (const b of document.querySelectorAll("button")) b.addEventListener("keydown
 
 function startFeed() {
   const img = $("feed");
-  img.onload = () => $("feedEmpty").classList.add("hidden");
-  img.onerror = () => { $("feedEmpty").classList.remove("hidden"); setTimeout(startFeed, 2000); };
+  img.onerror = () => setTimeout(startFeed, 2000);
   img.src = `/video.mjpg?t=${Date.now()}`; // a fresh connection after every reconnect
 }
 
@@ -254,12 +256,29 @@ function renderDrive() {
 
 function renderCamera() {
   const c = st.cam;
-  if (!c) {
-    $("camStatus").innerHTML = `<span class="dim">off (--no-camera)</span>`;
-    $("feedEmpty").classList.remove("hidden");
+  const live = c.on && c.status.includes("USB");
+  const flowing = live && (c.fps.preview || 0) > 0.5;
+  const camBtn = $("btnCam");
+  camBtn.innerHTML = c.on ? `📷 camera off <kbd>v</kbd>` : `📷 camera on <kbd>v</kbd>`;
+  camBtn.classList.toggle("green", !c.on);
+  // The feed keeps showing its last picture when frames stop: cover it, and say why.
+  $("feedEmpty").classList.toggle("hidden", flowing);
+  $("feed").classList.toggle("stale", !flowing);
+  if (!c.on) {
+    $("feedEmo").textContent = "😴"; $("feedMsg").textContent = "camera is off";
+    $("feedSub").textContent = "press v or “camera on” to wake it";
+    $("camStatus").innerHTML = `<span class="dim">○ off</span>`;
+    $("fps4k").innerHTML = $("fpsPrev").innerHTML = `<span class="dim">—</span>`;
+    $("camRec").innerHTML = `<span class="dim">no video${st.rec.active ? " (telemetry only)" : ""}</span>`;
+    $("feedRec").classList.add("hidden");
     return;
   }
-  const live = c.status.includes("USB");
+  if (!flowing) {
+    const err = c.status.startsWith("error");
+    $("feedEmo").textContent = err ? "🤕" : "⏳";
+    $("feedMsg").textContent = err ? "camera crashed, restarting…" : live ? "waiting for frames…" : "starting the camera…";
+    $("feedSub").textContent = err ? c.status.replace(/^error: /, "") : "";
+  }
   const cls = c.status.startsWith("error") ? "bad" : live ? "ok" : "warn";
   $("camStatus").innerHTML = `<span class="${cls}">${live ? "●" : "○"} ${esc(c.status)}</span>`;
   const f = (v) => v == null ? `<span class="dim">—</span>` :

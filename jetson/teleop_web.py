@@ -2,7 +2,7 @@
 
     python teleop_web.py                       # then open http://<jetson>:8000 (or http://localhost:8000)
     python teleop_web.py --record              # start recording straight away
-    python teleop_web.py --no-camera           # drive only
+    python teleop_web.py --no-camera           # start with the camera off (turn it on from the page)
 
 Same panels and keys as the terminal version, plus the live colour feed. Browsers report real key presses and
 releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or SSH in between.
@@ -24,6 +24,7 @@ import asyncio
 import collections
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -109,24 +110,34 @@ class Preview:
 
 
 class Camera:
-    """OAK colour camera: 4K H.264 for the recording, 1080p MJPEG for the browser, both encoded on the OAK."""
+    """The OAK, run in a child process (oak_camera.py), so a camera crash can never take the page or driving down.
 
-    def __init__(self, args, rec: T.Recorder, log: WebLog, preview: Preview):
+    This side keeps the recording logic: 4K frames go into the .rrd only while recording, starting at a keyframe.
+    If the child fails or dies soon after starting, the next one gets lighter settings (see profiles()).
+    The camera can be switched off and on, or restarted, from the page."""
+
+    WORKER = os.environ.get("UGV_CAMERA_WORKER", "oak_camera:run")  # tests point this at a software camera
+
+    def __init__(self, args, rec: T.Recorder, log: WebLog, preview: Preview, enabled: bool = True):
         self.a, self.rec, self.log, self.preview = args, rec, log, preview
-        self.status = "starting"
+        self.enabled = enabled
+        self.status = "starting" if enabled else "off"
         self.fps = {}
-        self.counts = collections.Counter()
-        self.count_t = time.monotonic()
         self.running = True
-        self.clock_offset = None
-        self.profile = None       # the settings in use (see profiles())
-        self.frames_seen = 0
-        # recording state, only touched by the camera thread
+        self.level = 0            # index into profiles(): how far we have stepped down
+        self.profile = self.profiles()[0]
+        self.proc = None
+        self.stop_ev = None
+        self.q = None
+        self.wake = threading.Event()
+        # recording state, only touched by the manager thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
         self.video_frames = 0
         rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
-        threading.Thread(target=self._run, daemon=True, name="camera").start()
+        threading.Thread(target=self._manage, daemon=True, name="camera").start()
+
+    # ---- settings ladder
 
     def profiles(self) -> list:
         """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
@@ -143,51 +154,138 @@ class Camera:
                             why="1080p recording, 720p view, 15 fps"))
         return out
 
-    def _run(self):
-        last_err = None
-        level = 0
-        self.profile = self.profiles()[0]
+    # ---- control (from the web page)
+
+    def set_enabled(self, on: bool) -> None:
+        if on == self.enabled:
+            return
+        self.enabled = on
+        if on:
+            self.level = 0
+            self.log("Camera on")
+        else:
+            self.log("Camera off")
+        self.wake.set()
+
+    def restart(self) -> None:
+        self.level = 0
+        self.enabled = True
+        self._kill()
+        self.log("Camera restarting with the full settings")
+        self.wake.set()
+
+    # ---- the child process
+
+    def _spawn(self) -> None:
+        import importlib
+        import multiprocessing as mp
+
+        ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
+        mod, fn = self.WORKER.split(":")
+        target = getattr(importlib.import_module(mod), fn)
+        ladder = self.profiles()
+        self.profile = ladder[min(self.level, len(ladder) - 1)]
+        self.q = ctx.Queue(maxsize=64)
+        self.stop_ev = ctx.Event()
+        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
+                                daemon=True, name="oak-camera")
+        self.proc.start()
+        self.status = "starting…"
+        self.wait_key = True  # a new encoder: its frames can't follow the old one's, so start at its keyframe
+
+    def _kill(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        self.stop_ev.set()
+        end = time.monotonic() + 3
+        while proc.is_alive() and time.monotonic() < end:
+            self._drain()  # the child can't exit while its queue's pipe is full
+            proc.join(0.05)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(2)
+        if proc.is_alive():
+            proc.kill()
+        self.fps = {}
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                self.q.get_nowait()
+        except (queue.Empty, OSError, EOFError, ValueError):
+            pass
+
+    def _manage(self) -> None:
         while self.running:
+            if not self.enabled:
+                if self.proc is not None:
+                    self._kill()
+                self.status = "off"
+                self.wake.wait(0.5)
+                self.wake.clear()
+                continue
+            self._spawn()
+            started, frames, err = time.monotonic(), 0, None
+            while self.running and self.enabled and self.proc is not None:
+                try:
+                    msg = self.q.get(timeout=0.5)
+                except queue.Empty:
+                    if not self.proc.is_alive():
+                        break
+                    continue
+                kind = msg[0]
+                if kind == "video":
+                    frames += 1
+                    self.on_video(msg[1], msg[2], msg[3])
+                elif kind == "preview":
+                    self.on_preview(msg[1])
+                elif kind == "fps":
+                    self.fps = msg[1]
+                elif kind == "status":
+                    self.status = msg[1]
+                elif kind == "log":
+                    self.log(msg[1], msg[2])
+                elif kind == "error":
+                    err = msg[1]
+                    break
+            proc = self.proc
+            if proc is None:  # switched off or restarted from the page
+                continue
+            self._kill()
+            if not self.running or not self.enabled:
+                continue
+            code = proc.exitcode
+            if err:
+                why = err
+            elif code == -signal.SIGABRT:
+                why = "camera crashed (depthai aborted; often the OAK browning out on USB power)"
+            elif code:
+                why = f"camera process died (exit code {code})"
+            else:
+                why = "camera stopped"
+            self.status = f"error: {why}"
+            self.log(f"Camera: {why}", "e")
             ladder = self.profiles()
-            self.profile = ladder[min(level, len(ladder) - 1)]
-            started = time.monotonic()
-            self.frames_seen = 0
-            try:
-                self._session(self.profile)
-            except Exception as e:
-                self.status = f"error: {e}"
-                if str(e) != last_err:
-                    self.log(f"Camera: {e}", "e")
-                    last_err = str(e)
-                # It ran, then failed within a minute: treat as too heavy and step down.
-                if self.frames_seen or "crash" in str(e).lower() or "X_LINK" in str(e):
-                    if time.monotonic() - started < 60 and level < len(ladder) - 1:
-                        level += 1
-                        nxt = ladder[level]
-                        self.log(f"Camera: trying lighter settings ({nxt['why']}): record {nxt['rec'][0]}x"
-                                 f"{nxt['rec'][1]}, view {nxt['prev'][0]}x{nxt['prev'][1]}, {nxt['fps']:g} fps", "w")
-            if self.running:
-                time.sleep(3)
+            if (frames or "crash" in why.lower() or code) and time.monotonic() - started < 60 \
+                    and self.level < len(ladder) - 1:
+                self.level += 1
+                nxt = ladder[self.level]
+                self.log(f"Camera: trying lighter settings ({nxt['why']}): record {nxt['rec'][0]}x{nxt['rec'][1]}, "
+                         f"view {nxt['prev'][0]}x{nxt['prev'][1]}, {nxt['fps']:g} fps", "w")
+            self.wake.wait(3)  # give the OAK time to reboot
+            self.wake.clear()
+        self._kill()
 
-    def _ts(self, t: float) -> float:
-        if self.clock_offset is None:
-            gap = time.monotonic() - t
-            self.clock_offset = gap if abs(gap) > 0.5 else 0.0
-        return t + self.clock_offset
+    def stop(self) -> None:
+        self.running = False
+        self.wake.set()
+        self._kill()
 
-    def _count(self, name: str) -> None:
-        self.counts[name] += 1
-        now = time.monotonic()
-        if now - self.count_t >= 1.0:
-            self.fps = {k: v / (now - self.count_t) for k, v in self.counts.items()}
-            self.counts.clear()
-            self.count_t = now
-
-    # ---- frames from either source (the OAK, or a test source)
+    # ---- frames
 
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
         """One encoded 4K frame. Written only while recording, starting at a keyframe."""
-        self._count("4k")
         if not self.rec.active:
             self.video_path = None
             return
@@ -198,71 +296,10 @@ class Camera:
                 return
             self.wait_key = False
         self.video_frames += 1
-        self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe),
-                       self._ts(t), block=True)
+        self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe), t, block=True)
 
     def on_preview(self, jpeg: bytes) -> None:
-        self._count("preview")
         self.preview.publish(jpeg)
-
-    # ---- the OAK
-
-    def _session(self, pf: dict):
-        import depthai as dai  # here, so --no-camera works without depthai
-
-        a = self.a
-        self.status = "searching for the OAK on USB…"
-        device = dai.Device()
-        name = f"{device.getDeviceName()} USB {device.getUsbSpeed().name}"
-        self.log(f"Camera: {name}")
-        if device.getUsbSpeed() not in (dai.UsbSpeed.SUPER, dai.UsbSpeed.SUPER_PLUS):
-            self.log("Camera is on USB 2: use a USB 3 port and cable for 4K at full rate", "w")
-        H264 = dai.VideoEncoderProperties.Profile.H264_MAIN
-        MJPEG = dai.VideoEncoderProperties.Profile.MJPEG
-        fps = pf["fps"]
-        with dai.Pipeline(device) as p:
-            cam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
-            # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
-            cam.setRawNumFramesPool(2)
-            cam.setOutputsNumFramesPool(3)
-            rec_out = cam.requestOutput(tuple(pf["rec"]), dai.ImgFrame.Type.NV12, fps=fps)
-            prev_out = cam.requestOutput(tuple(pf["prev"]), dai.ImgFrame.Type.NV12, fps=fps)
-            venc = p.create(dai.node.VideoEncoder).build(rec_out, frameRate=fps, profile=H264,
-                                                         keyframeFrequency=max(1, int(round(fps))))
-            venc.setBitrateKbps(a.bitrate)
-            venc.setNumFramesPool(4)
-            venc.setMaxOutputFrameSize(3 * 1024 * 1024)  # a 4K keyframe at 20 Mbit/s is well under 1 MB
-            penc = p.create(dai.node.VideoEncoder).build(prev_out, frameRate=fps, profile=MJPEG, quality=pf["q"])
-            penc.setNumFramesPool(3)
-            penc.setMaxOutputFrameSize(2 * 1024 * 1024)
-            # Never block the OAK: the 4K queue holds about a second (the host only copies bytes, so it keeps up);
-            # the preview queue holds 2, and only the newest is used.
-            vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)
-            pq = penc.out.createOutputQueue(maxSize=2, blocking=False)
-            p.start()
-            self.status = name
-            self.log(f"Camera: recording {pf['rec'][0]}x{pf['rec'][1]} H.264, view {pf['prev'][0]}x{pf['prev'][1]}, "
-                     f"{fps:g} fps")
-            last_frame = time.monotonic()
-            while self.running and p.isRunning():
-                got = False
-                for f in vq.tryGetAll():
-                    got = True
-                    self.frames_seen += 1
-                    self.on_video(bytes(f.getData()), f.getFrameType() == dai.EncodedFrame.FrameType.I,
-                                  f.getTimestamp().total_seconds())
-                frames = pq.tryGetAll()
-                if frames:  # only the newest is worth sending
-                    got = True
-                    self.on_preview(bytes(frames[-1].getData()))
-                now = time.monotonic()
-                if got:
-                    last_frame = now
-                elif now - last_frame > 4.0:  # reconnected but silent, or wedged: start over
-                    raise RuntimeError("no frames from the OAK for 4 s (it may have crashed)")
-                else:
-                    time.sleep(0.003)
-        self.status = "closed"
 
 
 # --------------------------------------------------------------------------------------------- driving
@@ -397,8 +434,8 @@ class App:
                       "rate": round(d.send_rate, 1), "gap": round(d.worst_gap() * 1000),
                       "failsafe": d.fs_events, "target": self.a.rate,
                       "drivers": sum(1 for k, _ in d.clients.values() if k)},
-            "cam": None if self.cam is None else {
-                "status": self.cam.status, "fps": {k: round(v, 1) for k, v in self.cam.fps.items()},
+            "cam": {
+                "on": self.cam.enabled, "status": self.cam.status, "fps": {k: round(v, 1) for k, v in self.cam.fps.items()},
                 "target": (self.cam.profile or {}).get("fps", self.a.fps),
                 "rec": (self.cam.profile or {}).get("rec", self.a.record_size),
                 "prev": (self.cam.profile or {}).get("prev", self.a.preview_size),
@@ -406,7 +443,7 @@ class App:
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
                     "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
-                    "video": self.cam.video_frames if self.cam is not None and rec.active else 0},
+                    "video": self.cam.video_frames if rec.active else 0},
             "clients": len(self.sockets),
         }
 
@@ -456,6 +493,11 @@ class App:
             self.rec.toggle()
         elif k == "marker":
             self.rec.marker()
+        elif k == "camera":
+            if v == "restart":
+                self.cam.restart()
+            else:
+                self.cam.set_enabled(v == "on" if v in ("on", "off") else not self.cam.enabled)
 
     async def ws(self, request):
         ws = web.WebSocketResponse(heartbeat=5)
@@ -570,7 +612,7 @@ def main() -> None:
                     help="s without a message from a browser before its keys count as released (default 0.5)")
     ap.add_argument("--out", default="~/ugv_recordings", help="folder for recordings")
     ap.add_argument("--record", action="store_true", help="start recording immediately")
-    ap.add_argument("--no-camera", action="store_true", help="no OAK: drive and record telemetry only")
+    ap.add_argument("--no-camera", action="store_true", help="start with the camera off (it can be turned on from the page)")
     ap.add_argument("--fps", type=float, default=24, help="camera frame rate (default 24)")
     ap.add_argument("--record-size", type=int, nargs=2, default=[3840, 2160], metavar=("W", "H"),
                     help="recorded resolution (default 3840 2160; width must be a multiple of 32)")
@@ -587,7 +629,7 @@ def main() -> None:
     rover = T.Rover(args.port, args.baud, args.tel_hz, rec, log)
     drive = Drive(args, rover, rec, log)
     preview = Preview()
-    cam = None if args.no_camera else make_camera(args, rec, log, preview)
+    cam = make_camera(args, rec, log, preview, enabled=not args.no_camera)
     app_state = App(args, rover, drive, cam, rec, log, preview)
 
     async def on_startup(app):
@@ -609,8 +651,7 @@ def main() -> None:
             rover.send({"t": "stop"})
         rover.send({"t": "disarm"})
         rec.stop()
-        if cam is not None:
-            cam.running = False
+        cam.stop()
 
     app = web.Application()
     app.router.add_get("/", app_state.index)
@@ -650,8 +691,8 @@ def local_ips() -> list:
     return seen
 
 
-def make_camera(args, rec, log, preview):  # a seam for tests: they replace this with a camera that needs no OAK
-    return Camera(args, rec, log, preview)
+def make_camera(args, rec, log, preview, enabled=True):
+    return Camera(args, rec, log, preview, enabled)
 
 
 if __name__ == "__main__":

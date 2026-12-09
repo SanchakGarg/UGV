@@ -40,7 +40,8 @@
       <h2><span class="emo">📷</span> Camera</h2>
       <div class="feed">
         <img id="feed" alt="">
-        <div id="feedEmpty" class="feed-empty"><span>📷</span>no camera feed yet</div>
+        <div id="feedEmpty" class="feed-empty"><span id="feedEmo">📷</span><b id="feedMsg">no camera feed yet</b>
+          <small id="feedSub"></small></div>
         <div class="feed-tags">
           <span id="feedRec" class="tag rec hidden">● REC 4K</span>
           <span id="feedRes" class="tag"></span>
@@ -51,6 +52,10 @@
         <span class="k">4k</span><span id="fps4k" class="v num">—</span>
         <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
         <span class="k">record</span><span id="camRec" class="v dim">–</span>
+      </div>
+      <div class="buttons cam-btns">
+        <button id="btnCam" class="btn">📷 camera off <kbd>v</kbd></button>
+        <button id="btnCamRestart" class="btn">🔄 restart camera</button>
       </div>
     </section>
 
@@ -77,7 +82,7 @@
           <span><kbd>space</kbd> stop</span><span><kbd>l</kbd> hold / latch</span>
           <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
           <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
-          <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span>
+          <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span><span><kbd>v</kbd> camera on / off</span>
         </div>
       </section>
     </div>

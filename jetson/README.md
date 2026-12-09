@@ -25,7 +25,7 @@ The same panels and keys in a browser, with the live colour feed. Run it on the 
 ```bash
 python teleop_web.py                 # serves on port 8000
 python teleop_web.py --record        # start recording straight away
-python teleop_web.py --no-camera     # drive only
+python teleop_web.py --no-camera     # start with the camera off (turn it on from the page)
 ```
 
 - **Smooth driving.** Browsers report real key presses and releases, so the rover drives exactly while a key is
@@ -42,21 +42,34 @@ python teleop_web.py --no-camera     # drive only
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.
-- **If the OAK crashes** (X_LINK_ERROR, "Device … has crashed"), the script restarts it with lighter settings, one
-  step at a time, and the Log says which: a 720p view, then 15 fps, then a 1080p recording. If the camera
-  reconnects but sends nothing for 4 s, it's restarted as well. Driving and the page carry on throughout.
+- **Camera on / off / restart.** Press `v` or use the buttons under the feed. *Camera off* frees the OAK and its
+  power draw; *restart camera* starts it again with the full settings. When frames stop, the feed is greyed out
+  and says why (off, starting, or crashed and restarting).
+- **The OAK runs in its own process** (`oak_camera.py`). When the OAK crashes, depthai can abort the whole Python
+  process ("Failed to boot device!", `terminate called…`, core dumped). Now only the camera process dies, and
+  the web page, driving and the recording carry on. The camera is started again 3 s later.
+- **If the OAK keeps crashing** (X_LINK_ERROR, "Device … has crashed", an abort), it's restarted with lighter
+  settings, one step at a time, and the Log says which: a 720p view, then 15 fps, then a 1080p recording. If the
+  camera connects but sends nothing for 4 s, it's restarted as well. A recording keeps going through a camera
+  restart, and its video resumes at the next keyframe.
 - Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
   `--bitrate 20000` (kbit/s), `--fps 24`, `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
   (`sudo ufw allow 8000/tcp` if `sudo ufw status` says active).
-- The OAK on **USB 2** still works, because only compressed video crosses the cable. USB 3 gives more headroom.
+- **Crashes again and again? It's almost always power.** The log line `Camera: OAK-D-LITE USB HIGH` means USB 2,
+  and a USB 2 port gives only 500 mA. The OAK draws more than that when its camera and both encoders run, browns
+  out and resets: that is the "has crashed" / X_LINK_ERROR. Plug it into a **USB 3 (blue) port**, which should
+  then say `USB SUPER`, or use a powered USB hub or a Y-cable with extra power. A short, good USB 3 cable helps
+  too.
 
 Tested on a Mac with a simulated board and a software camera. That camera made real 4K H.264 and 1080p JPEG at
 24 fps and fed them through the same code as the OAK. Results, while recording 4K and driving from a headless
 browser, with a second very slow client also watching: the feed showed 24 fps, the recording kept every frame,
-and drive commands went out every 50 ms (worst gap 60 ms). The OAK pipeline itself is not yet tested on hardware.
+and drive commands went out every 50 ms (worst gap 60 ms). The camera process was also made to abort, as depthai
+does: the page and driving carried on, the camera came back by itself, and a recording made across camera
+restarts and an off/on verified clean. The OAK pipeline itself is not yet tested on hardware.
 
 ## Setup (once, on the Jetson)
 
