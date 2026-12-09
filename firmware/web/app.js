@@ -680,12 +680,13 @@ function renderNavChip(h) {
   b.hidden = !navSeen;  // only once a Jetson that navigates has reported in
   if (b.hidden) return;
   const TEXT = { off: 'off', starting: 'starting…', mapping: 'mapping', planning: 'planning…', driving: 'driving',
-    blocked: 'blocked', lost: 'lost: stopped', waiting: 'arm to go', arrived: 'arrived' };
+    blocked: 'blocked', lost: 'lost: stopped', waiting: 'arm to go', arrived: 'arrived',
+    locating: 'finding itself on the map' };
   let state, sub;
   if (!h) [state, sub] = ['gone', 'not responding'];
   else {
     const st = n.st || 'off';
-    state = st === 'off' ? 'off' : st === 'driving' ? 'go' : ['blocked', 'lost', 'waiting'].includes(st) ? 'warn' : 'map';
+    state = st === 'off' ? 'off' : st === 'driving' ? 'go' : ['blocked', 'lost', 'waiting', 'locating'].includes(st) ? 'warn' : 'map';
     sub = TEXT[st] || st;
     if (st === 'driving' && n.d != null) sub = `driving · ${n.d.toFixed(1)} m to go`;
     if (n.why && ['blocked', 'lost'].includes(st)) sub = n.why;

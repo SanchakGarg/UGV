@@ -656,7 +656,7 @@ end
 | Lights only | `frame(t, rover)` · `led.count(strip)` · `led.set(strip, i, r, g, b)` (i from 1, colours 0–255) · `led.fill` · `led.clear` · `led.hsv(h, s, v)` · `led.hex("#rrggbb")` · `ui.slider/color/toggle/button(id, label, ...)` · `ui.get(id)` · `ui.pressed(id)` |
 | Sensors only | `setup()` · `read()` · `interval` · `sensor.add(id, label, unit, {min, max, warn_below, warn_above, decimals})` · `sensor.set/get` · `i2c.read(addr, reg, n)` · `i2c.write(addr, bytes...)` · `i2c.probe(addr)` · `gpio.mode/read/write` on GPIO35 (when the GPIO35 setting is off) and GPIO17/18 (when J6 is off) |
 | Both | `rover.armed estop failsafe online hotspot left right throttle turn battery volts amps heading roll pitch` · `rover.s.<sensor id>` · `rover.stop()` · `rover.estop(why)` · `millis()` · `print(...)` (to the console, 5 lines/s) |
-| The Jetson | `host.send("nav", "start"\|"stop"\|"toggle"\|"home"\|"clear")` · `host.send("nav", "goto", x, y)` (x m ahead, y m left) · `host.send("rec", "toggle"\|"start"\|"stop")` (at most 4 a second) · `host.online()` · `host.nav()` → state, metres to go · `host.rec()` |
+| The Jetson | `host.send("nav", "start"\|"stop"\|"toggle"\|"home"\|"clear")` · `host.send("nav", "goto", x, y)` (x m ahead, y m left) · `host.send("rec", "toggle"\|"start"\|"stop")` (at most 4 a second) · `host.online()` · `host.nav()` → state (`off` `starting` `locating` `mapping` `planning` `driving` `blocked` `lost` `waiting` `arrived`), metres to go · `host.rec()` |
 
 The Code page has the full reference and examples (scanner, battery gauge, Jetson navigation buttons, police
 lights, indicators, obstacle warning; SHT3x, VL53L0X distance with an obstacle stop, bumper switch, I2C scan).
