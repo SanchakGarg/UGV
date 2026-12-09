@@ -4,6 +4,7 @@
     python teleop.py --record                # start recording straight away
     python teleop.py --port /dev/ttyTHS1 --baud 115200 --tel-hz 5    # J6 UART instead of USB
     python teleop.py --no-camera             # drive only
+    python teleop.py --mesh-relay            # also carry ProxiMesh's mesh traffic to the Glyph (see README.md)
 
 Works over SSH: it's a plain terminal program (curses). Nothing is streamed. While recording, everything is saved to
 a .rrd file in --out (default ~/ugv_recordings); open it later with `rerun FILE.rrd`.
@@ -237,6 +238,7 @@ class Rover:
         self.info = None
         self.last_err = None
         self.running = True
+        self.mesh_relay = None   # --mesh-relay: a TeleopMeshRelay, set in main()
         threading.Thread(target=self._run, daemon=True, name="rover").start()
 
     @property
@@ -354,6 +356,9 @@ class Rover:
             if not m.get("ok", True) or m.get("msg"):
                 self.log(f"{m.get('of')}: {'ok' if m.get('ok') else 'refused'} {m.get('msg', '')}",
                          "i" if m.get("ok") else "w")
+        elif t == "mesh":
+            if self.mesh_relay is not None:
+                self.mesh_relay.feed(m)   # one non-blocking UDP send; never raises
 
 
 def log_telemetry(rec: Recorder, m: dict, t: float) -> None:
@@ -1215,6 +1220,9 @@ def main() -> None:
     ap.add_argument("--preset", default="DEFAULT", help="stereo depth preset, e.g. DEFAULT, ROBOTICS, FAST_DENSITY")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
                     help="camera position on the rover, m, x forward y left z up (3D view only)")
+    ap.add_argument("--mesh-relay", action="store_true",
+                    help="pass ProxiMesh mesh messages (UWB position, mesh status) between proximesh_ros on this "
+                         "machine (UDP 127.0.0.1:47830 / 47831) and the Glyph. Needs the glyph_mesh_zone firmware")
     args = ap.parse_args()
 
     log = Log()
@@ -1222,6 +1230,9 @@ def main() -> None:
     log.rec = rec
     rover_statics(rec)
     rover = Rover(args.port, args.baud, args.tel_hz, rec, log)
+    if args.mesh_relay:
+        from teleop_mesh_relay import TeleopMeshRelay  # imported here: without the flag nothing of it runs
+        rover.mesh_relay = TeleopMeshRelay(rover.send, log=log)
     cam = None if args.no_camera else Camera(args, rec, log)
     if args.record:
         rec.start()
@@ -1247,6 +1258,8 @@ def main() -> None:
         for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)  # nothing may interrupt the shutdown below
         tele.running = False
+        if rover.mesh_relay is not None:
+            rover.mesh_relay.stop()  # before the stop and disarm below: it sends nothing to the board after this
         if getattr(tele, "drive_thread", None) is not None:
             tele.drive_thread.join(0.5)  # so no drive command can follow the stop below
         for _ in range(3):  # stop and disarm before anything else
@@ -1260,6 +1273,8 @@ def main() -> None:
         try:  # the terminal may be gone (SSH dropped)
             for _, _, msg in list(log.lines)[-3:]:
                 print(msg)
+            if rover.mesh_relay is not None:  # slow_sends should be 0 (README.md)
+                print("Mesh relay:", json.dumps(rover.mesh_relay.stats()))
         except OSError:
             pass
         # The rover is stopped and the file is closed. Skip interpreter teardown: depthai can crash there if its
