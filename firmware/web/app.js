@@ -143,7 +143,9 @@ class MockLink {
       const tel = this.tel();
       const j = this.jet || { rec: false, pend: false };
       tel.host = { rec: j.rec, pend: j.pend, secs: j.rec ? Math.floor((performance.now() - j.t0) / 1000) : 0,
-        cam: j.rec || j.pend ? (j.pend ? 'start' : 'on') : 'rest', depth: true, msg: 'pretend Jetson', age: 120 };
+        cam: j.rec || j.pend || j.nav ? (j.pend ? 'start' : 'on') : 'rest', depth: true, msg: 'pretend Jetson', age: 120,
+        nav: j.nav ? { st: j.nav, ...(j.nav === 'driving' ? { d: Math.max(0, j.d - (performance.now() - j.navT) / 2500) } : {}) } : { st: 'off' } };
+      if (j.nav === 'driving' && tel.host.nav.d <= 0.25) j.nav = 'arrived';
       this.h.msg(tel);
     }
   }
@@ -230,6 +232,17 @@ class MockLink {
         if (j.rec) Object.assign(j, { rec: false, pend: false });
         else if (j.pend) j.pend = false;
         else { j.pend = true; setTimeout(() => { if (j.pend) Object.assign(j, { pend: false, rec: true, t0: performance.now() }); }, 2000); }
+        ack(true);
+        break;
+      }
+      case 'nav': { // a pretend Jetson's navigation: starts mapping after a moment; goals "drive" at 0.4 m/s
+        const j = this.jet || (this.jet = { rec: false, pend: false, t0: 0 });
+        const v = m.v || 'toggle';
+        if (v === 'stop' || (v === 'toggle' && j.nav)) j.nav = null;
+        else if (v === 'start' || v === 'toggle') { j.nav = 'starting'; setTimeout(() => { if (j.nav === 'starting') j.nav = 'mapping'; }, 1500); }
+        else if (!j.nav) { ack(false, 'navigation is off'); break; }
+        else if (v === 'clear') j.nav = 'mapping';
+        else if (v === 'home' || v === 'goto') Object.assign(j, { nav: 'driving', d: v === 'home' ? 6 : Math.hypot(m.x || 0, m.y || 0), navT: performance.now() });
         ack(true);
         break;
       }
@@ -471,6 +484,11 @@ function initSafety() {
     if (!h) return toast('No recorder: is teleop_web.py running on the Jetson?', 'e');
     send({ t: 'rec', v: 'toggle' });
   });
+  $('#navBtn').addEventListener('click', () => {
+    const h = S.tel && S.tel.host;
+    if (!h) return toast('No Jetson: is teleop_web.py running?', 'e');
+    send({ t: 'nav', v: 'toggle' });
+  });
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && !isTyping(e.target) && e.target.id !== 'armBtn') { e.preventDefault(); estop(); }
   });
@@ -649,6 +667,33 @@ function renderJetson(h) {
   $('#jetMain').textContent = main;
   $('#jetSub').textContent = sub;
   b.title = h && h.msg ? `${h.msg}${h.file ? ` · ${h.file}` : ''}` : b.title;
+  renderNavChip(h);
+}
+
+// Navigation on the Jetson (nav.py): the chip turns it on and off. Goals are set on the Jetson's own page, or by a
+// code block (host.send("nav", "goto", x, y)).
+let navSeen = false;
+function renderNavChip(h) {
+  const b = $('#navBtn');
+  const n = h && h.nav;
+  if (n) navSeen = true;
+  b.hidden = !navSeen;  // only once a Jetson that navigates has reported in
+  if (b.hidden) return;
+  const TEXT = { off: 'off', starting: 'starting…', mapping: 'mapping', planning: 'planning…', driving: 'driving',
+    blocked: 'blocked', lost: 'lost: stopped', waiting: 'arm to go', arrived: 'arrived' };
+  let state, sub;
+  if (!h) [state, sub] = ['gone', 'not responding'];
+  else {
+    const st = n.st || 'off';
+    state = st === 'off' ? 'off' : st === 'driving' ? 'go' : ['blocked', 'lost', 'waiting'].includes(st) ? 'warn' : 'map';
+    sub = TEXT[st] || st;
+    if (st === 'driving' && n.d != null) sub = `driving · ${n.d.toFixed(1)} m to go`;
+    if (n.why && ['blocked', 'lost'].includes(st)) sub = n.why;
+  }
+  b.dataset.state = state;
+  b.disabled = state === 'gone';
+  $('#navMain').textContent = state === 'off' || state === 'gone' ? 'Navigate' : 'Nav on';
+  $('#navSub').textContent = sub;
 }
 
 /* ================================================================ telemetry → screen */
@@ -1629,6 +1674,33 @@ function frame(t, rover)
     led.fill(2, 0, 255, 80)
   else
     led.fill(2, 0, 60, 255)
+  end
+end
+`,
+    'Jetson navigation buttons': `-- Buttons on the Lights page for the Jetson's navigation (teleop_web.py + nav.py),
+-- and the front strip showing what it's doing: blue while mapping, green while driving, amber when stuck.
+ui.button("nav", "Navigation on / off")
+ui.button("home", "Drive back to the start")
+ui.button("fwd", "Go 2 m ahead")
+ui.button("cancel", "Cancel the goal")
+
+function frame(t, rover)
+  if ui.pressed("nav") then host.send("nav", "toggle") end
+  if ui.pressed("home") then host.send("nav", "home") end
+  if ui.pressed("fwd") then host.send("nav", "goto", 2, 0) end
+  if ui.pressed("cancel") then host.send("nav", "clear") end
+
+  local st = host.nav()           -- nil: no Jetson
+  local r, g, b = 0, 0, 0
+  if st == "mapping" or st == "planning" or st == "arrived" then r, g, b = 0, 60, 255
+  elseif st == "driving" then r, g, b = 0, 255, 80
+  elseif st == "blocked" or st == "lost" or st == "waiting" then
+    if t % 0.6 < 0.3 then r, g, b = 255, 140, 0 end
+  end
+  local n = led.count(1)
+  for i = 1, n do
+    local k = st == "driving" and (0.35 + 0.65 * ((i / n + t) % 1)) or 1
+    led.set(1, i, r * k, g * k, b * k)
   end
 end
 `,

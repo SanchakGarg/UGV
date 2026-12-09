@@ -50,7 +50,7 @@ pio device monitor          # serial console, 115200
 - **The web interface is part of the firmware.** Before every build, `tools/embed_web.py` gzips `web/` into
   `src/web_assets.h`. Flashing the firmware also updates the interface; there's no separate filesystem upload.
 - **Flash layout:** 4 MB with `min_spiffs.csv` (1.9 MB app slots), so it boots on 4 MB and 8 MB Glyph modules. The
-  build uses about 54 % of the slot.
+  build uses about 66 % of the slot.
 - **If the upload can't find the board:** hold BOOT, tap RESET, release BOOT, then upload again. That puts the
   ESP32-S3 into its ROM download mode. Tap RESET once more afterwards to start the new firmware.
 - **USB is the native USB-Serial/JTAG** (`ARDUINO_USB_CDC_ON_BOOT=1`). UART0 (GPIO43/44) drives M4, so don't use it
@@ -284,6 +284,7 @@ A plain text line switches the link back to text. The WebSocket is always JSON.
 | `factory` | | `ack`, erases settings and IMU calibration, restarts |
 | `cli` | `line`: a [text command](#text-commands-cli) | `cli` with `out`, the text it printed |
 | `rec` | `v`: `toggle` (default), `start` or `stop` | `ack`. Passed on to the recording computer as `host_cmd`; refused if none is connected |
+| `nav` | `v`: `toggle` (default), `start`, `stop`, `home`, `clear` or `goto` with `x` (m ahead) and/or `y` (m left) | `ack`. The computer's navigation, passed on as `host_cmd` like `rec` |
 | `host` | from the computer on USB / UART: its status, any fields (see below) | none |
 
 Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ctrl.src` doesn't allow get a failed
@@ -303,13 +304,18 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
 | `i2c_scan` | `found`: 7-bit addresses on the board's I2C bus |
 | `can` | `f`: `[{id, x, tx, d}]`, frames seen or sent on the CAN port (`x` 29-bit, `tx` sent by us, `d` hex) |
 | `pong`, `cli` | See above |
-| `host_cmd` | To the recording computer only: `k`: `rec`, `v`: `toggle` / `start` / `stop`, `from`: the link that asked |
+| `host_cmd` | To the recording computer only: `k`: `rec` or `nav`, `v` as sent, `from`: the link that asked (`script` for a code block), and `x` / `y` when given |
 
 **Recording computer.** A computer on USB or the J6 UART that records the camera (the Jetson's
 `teleop_web.py`) sends `{"t":"host", ...}` about twice a second. While it keeps doing so (within 3 s), telemetry
 carries its status as `host` (plus `age`, ms), and the web page shows a record button in the top bar. Pressing it
 sends `rec`, which the board passes on as `host_cmd`. `teleop_web.py` sends `rec` (recording), `pend` (waiting
-for the camera), `secs`, `cam` (`off`, `rest`, `start`, `on`, `err`), `depth`, `msg` and `file`.
+for the camera), `secs`, `cam` (`off`, `rest`, `start`, `on`, `err`), `depth`, `msg`, `file` and `nav`
+(`st`: `off`, `starting`, `mapping`, `planning`, `driving`, `blocked`, `lost`, `waiting` or `arrived`; `d`: metres to
+the goal; `why`). When `nav` is there, a **Nav** chip sits next to the record button: tapping it sends `nav`
+(start / stop), and it shows what navigation is doing (*mapping*, *driving · 3.2 m to go*, *blocked*...). Goals are
+set by tapping the map on the Jetson's page, or with `nav` `goto` / `home` (from a code block, for example). See
+`jetson/README.md`, *Navigation*.
 
 ### Telemetry
 
@@ -650,13 +656,28 @@ end
 | Lights only | `frame(t, rover)` · `led.count(strip)` · `led.set(strip, i, r, g, b)` (i from 1, colours 0–255) · `led.fill` · `led.clear` · `led.hsv(h, s, v)` · `led.hex("#rrggbb")` · `ui.slider/color/toggle/button(id, label, ...)` · `ui.get(id)` · `ui.pressed(id)` |
 | Sensors only | `setup()` · `read()` · `interval` · `sensor.add(id, label, unit, {min, max, warn_below, warn_above, decimals})` · `sensor.set/get` · `i2c.read(addr, reg, n)` · `i2c.write(addr, bytes...)` · `i2c.probe(addr)` · `gpio.mode/read/write` on GPIO35 (when the GPIO35 setting is off) and GPIO17/18 (when J6 is off) |
 | Both | `rover.armed estop failsafe online hotspot left right throttle turn battery volts amps heading roll pitch` · `rover.s.<sensor id>` · `rover.stop()` · `rover.estop(why)` · `millis()` · `print(...)` (to the console, 5 lines/s) |
+| The Jetson | `host.send("nav", "start"\|"stop"\|"toggle"\|"home"\|"clear")` · `host.send("nav", "goto", x, y)` (x m ahead, y m left) · `host.send("rec", "toggle"\|"start"\|"stop")` (at most 4 a second) · `host.online()` · `host.nav()` → state, metres to go · `host.rec()` |
 
-The Code page has the full reference and examples (scanner, battery gauge, police lights, indicators, obstacle
-warning; SHT3x, VL53L0X distance with an obstacle stop, bumper switch, I2C scan).
+The Code page has the full reference and examples (scanner, battery gauge, Jetson navigation buttons, police
+lights, indicators, obstacle warning; SHT3x, VL53L0X distance with an obstacle stop, bumper switch, I2C scan).
+
+```lua
+-- lights: buttons on the Lights page for the Jetson's navigation, and its state on the front strip
+ui.button("home", "Drive back to the start")
+ui.button("fwd", "Go 2 m ahead")
+function frame(t, rover)
+  if ui.pressed("home") then host.send("nav", "home") end
+  if ui.pressed("fwd") then host.send("nav", "goto", 2, 0) end
+  local st = host.nav()            -- nil when no Jetson is connected
+  if st == "driving" then led.fill(1, 0, 255, 80) elseif st then led.fill(1, 0, 60, 255) end
+end
+```
 
 **Limits and safety**
 
-- Scripts can **stop** the rover (`rover.stop()`, `rover.estop()`), never drive it.
+- Scripts can **stop** the rover (`rover.stop()`, `rover.estop()`), never drive it. `host.send("nav", ...)` asks the
+  Jetson to navigate, the same as its Nav chip: the Jetson then drives, armed only, with its own stops. A request
+  with no Jetson connected is refused and logged.
 - Each script gets its own Lua state, 48 kB of memory and a time budget: 4 ms per lights frame, 20 ms per sensor read
   (200 ms to load, 500 ms for `setup`). Going over, or any error, stops that script only and shows the message with
   its line on the Code page. The lights fall back to the status colours. Motor control runs on its own task and is
@@ -806,5 +827,7 @@ haven't run on a real board yet:
 - **Code blocks** (Lua). The engine is built in and the examples run against stubbed APIs on a computer, but the
   time budget, memory cap, LittleFS storage, the I2C/GPIO calls and the custom light effect haven't run on the
   board. Watch *Motor control* in Setup › System (advanced) stay near 1000 Hz with scripts running.
+- **Navigation from the board** (`nav`, the Nav chip, `host.send`). The chip was checked in the demo and the
+  Jetson side against a simulated board that sent `host_cmd`; the firmware's relay itself hasn't run on a board.
 - **I2C slave timing** with a real master. The status block is prepared in advance, so reads don't wait on the main
   loop, but long master clock stretching hasn't been tried.
