@@ -57,6 +57,88 @@ WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 
 
+# --------------------------------------------------------------------------------------------- the Jetson's load
+
+
+class SysStats:
+    """CPU, GPU, memory, temperature and free disk of this machine, for the page's header. Read from /proc and /sys
+    on the Jetson (no tegrastats needed); elsewhere only what the OS offers."""
+
+    GPU_LOAD = ("/sys/devices/gpu.0/load", "/sys/devices/platform/gpu.0/load", "/sys/devices/platform/*.gpu/load",
+                "/sys/devices/platform/bus@0/*.gpu/load", "/sys/devices/platform/*/*.gpu/load",
+                "/sys/class/devfreq/*.gpu/device/load", "/sys/class/devfreq/*gv11b*/device/load",
+                "/sys/class/devfreq/*ga10b*/device/load", "/sys/class/devfreq/*gp10b*/device/load")
+
+    def __init__(self, disk_dir):
+        import glob
+        self.disk_dir = disk_dir
+        self.prev = None
+        self.t = 0.0
+        self.cache = {}
+        self.gpu = next((p for pat in self.GPU_LOAD for p in sorted(glob.glob(pat))), None)
+        self.zones = []
+        for z in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+            try:
+                with open(os.path.join(z, "type")) as f:
+                    kind = f.read().strip()
+            except OSError:
+                continue
+            if "pmic" not in kind.lower():  # PMIC-Die reads a fixed 100 °C on Jetsons
+                self.zones.append((kind, os.path.join(z, "temp")))
+
+    @staticmethod
+    def _read(path):
+        with open(path) as f:
+            return f.read()
+
+    def _cpu(self):
+        try:
+            v = [int(x) for x in self._read("/proc/stat").split("\n", 1)[0].split()[1:9]]
+        except (OSError, ValueError):
+            try:
+                return round(min(100.0, os.getloadavg()[0] / (os.cpu_count() or 1) * 100))
+            except OSError:
+                return None
+        idle, total = v[3] + v[4], sum(v)
+        prev, self.prev = self.prev, (idle, total)
+        if prev is None or total <= prev[1]:
+            return None
+        return round(100 * (1 - (idle - prev[0]) / (total - prev[1])))
+
+    def get(self) -> dict:
+        now = time.monotonic()
+        if now - self.t < 1.5:
+            return self.cache
+        self.t = now
+        s = {"cpu": self._cpu()}
+        try:
+            mi = dict(line.split(":", 1) for line in self._read("/proc/meminfo").splitlines() if ":" in line)
+            tot, avail = int(mi["MemTotal"].split()[0]), int(mi["MemAvailable"].split()[0])
+            s["mem"] = [round((tot - avail) / 1048576, 1), round(tot / 1048576, 1)]  # GB used, total
+        except (OSError, KeyError, ValueError):
+            pass
+        if self.gpu:
+            try:
+                s["gpu"] = round(int(self._read(self.gpu).strip()) / 10)  # per mille
+            except (OSError, ValueError):
+                pass
+        temps = {}
+        for kind, path in self.zones:
+            try:
+                temps[kind] = int(self._read(path).strip()) / 1000
+            except (OSError, ValueError):
+                pass
+        if temps:
+            hot = max(temps, key=temps.get)
+            s["temp"], s["temp_of"] = round(temps[hot]), hot
+        try:
+            s["disk"] = round(shutil.disk_usage(os.path.expanduser(self.disk_dir)).free / 1e9, 1)
+        except OSError:
+            pass
+        self.cache = s
+        return s
+
+
 # --------------------------------------------------------------------------------------------- settings
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
@@ -891,6 +973,8 @@ class App:
         self.loop = None
         rover.on_message = self.from_board
         self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
+        self.sys = SysStats(args.out)
+        self.maps_seq = 0      # bumped when a map is saved, so pages refresh their list
 
     # ---- what every browser sees
 
@@ -934,6 +1018,8 @@ class App:
                     "video": self.cam.video_frames if rec.active else 0,
                     "depth": self.cam.depth_frames if rec.active and self.cam.depth_path == rec.path else 0},
             "clients": len(self.sockets),
+            "sys": self.sys.get(),
+            "maps_seq": self.maps_seq + self.nav.maps_seq,
             "settings": {"v": {k: getattr(self.a, k) for k in EDITABLE}, "seq": self.settings_seq,
                          "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
                          "rec_sizes": REC_SIZES, "depth_presets": DEPTH_PRESETS},
@@ -1110,12 +1196,21 @@ class App:
             if op in ("start", "toggle") and not self.nav.active and not self.cam.enabled:
                 self.log("Navigation needs the camera: turn it on first", "w")
                 return
+            if op == "load" and not self.nav.active and not self.cam.enabled:
+                self.log("Navigation needs the camera: turn it on first", "w")
+                return
             if op == "goal" and isinstance(v, dict):
                 try:
                     self.nav.command("goal", x=float(v["x"]), y=float(v["y"]))
                 except (KeyError, TypeError, ValueError):
                     return
-            elif op in ("start", "stop", "toggle", "home", "clear"):
+            elif op in ("load", "save") and isinstance(v, dict):
+                name = N.map_name(v.get("name"))
+                if op == "load" and not os.path.exists(N.map_path(self.a.maps, name)):
+                    self.log(f"No saved map called {name}", "w")
+                    return
+                self.nav.command(op, name=name)
+            elif op in ("start", "stop", "toggle", "home", "clear", "here"):
                 self.nav.command(op)
             self.cam.wake.set()
         elif k == "camera":
@@ -1267,6 +1362,11 @@ class App:
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"',
                                                "Content-Type": "application/octet-stream"})
 
+    async def api_maps(self, request):
+        """Saved navigation maps, newest first."""
+        return web.json_response({"maps": N.list_maps(self.a.maps), "dir": self.a.maps,
+                                  "loaded": self.nav.status.get("map_name")})
+
     async def navmap(self, request):
         """The navigation map as a picture; X-Nav-Map says where it sits in the map frame."""
         png, meta = self.nav.map_png, self.nav.map_meta
@@ -1322,6 +1422,7 @@ def main() -> None:
                     help="navigation may plan through places it hasn't seen yet (default on; --no-nav-explore keeps "
                          "it on floor it has seen)")
     ap.add_argument("--nav-fps", type=float, default=15, help="navigation's camera frames per second (default 15)")
+    ap.add_argument("--maps", default=N.MAPS_DIR, help=f"folder for saved navigation maps (default {N.MAPS_DIR})")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
@@ -1347,7 +1448,7 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    nav = N.NavLink(log, args.cam_xyz, {"speed": args.nav_speed, "explore": args.nav_explore})
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.nav_speed, "explore": args.nav_explore}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
@@ -1381,6 +1482,7 @@ def main() -> None:
     app.router.add_get("/live", app_state.live_ws)
     app.router.add_get("/api/recordings", app_state.api_recordings)
     app.router.add_get("/api/navmap.png", app_state.navmap)
+    app.router.add_get("/api/maps", app_state.api_maps)
     app.router.add_get("/recordings/{name}", app_state.download)
     app.router.add_static("/static/", WEB)
     app.on_startup.append(on_startup)

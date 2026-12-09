@@ -28,6 +28,10 @@ python teleop_web.py --record        # start recording straight away
 python teleop_web.py --no-camera     # start with the camera off (turn it on from the page)
 ```
 
+- **The Jetson's load in the header:** CPU, GPU, memory (shared by CPU and GPU on a Jetson), the hottest
+  temperature sensor and the free disk space in the recordings folder, every 1.5 s, read from `/proc` and `/sys`.
+  A chip turns amber when it's getting high (CPU or GPU 80 %, memory 80 %, 75 °C, 8 GB of disk left) and red when
+  it's close to the limit. On a narrow screen GPU and disk are hidden.
 - **Smooth driving.** Browsers report real key presses and releases, so the rover drives exactly while a key is
   down. You can hold `w`+`a` / `w`+`d` to drive in an arc. The on-screen pad works by touch too. If a tab is
   closed, hidden or loses its connection, its keys are released within 0.5 s.
@@ -121,7 +125,7 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
   `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--nav-speed 0.35`, `--no-nav-explore`,
-  `--http-port 8000`.
+  `--maps ~/ugv_maps` (where navigation maps are saved), `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
@@ -168,6 +172,29 @@ the pad on this page, or the rover's own page. It also stops, and says why in th
 - the board is **e-stopped** (goal dropped) or **disarmed** (*waiting: arm the rover to go*);
 - the commands stop arriving: the board's own failsafe stops the motors after 0.5 s.
 
+**Saving and loading maps**
+
+A map can be kept and used again, so the rover doesn't have to explore a place every time:
+
+- **Save:** *💾 save map* while navigation is on asks for a name and keeps the map on the Jetson, in
+  `~/ugv_maps/NAME.npz` (`--maps` changes the folder). Saving again under the same name adds what's new. Turning
+  navigation off also saves it as **last-session**, so nothing is lost by accident.
+- **Load:** pick a map in the list under the Navigate panel and press *📂 load*. Navigation starts (if it was off)
+  with that map, and the panel says *locating…*: the rover doesn't know where it is on the map yet.
+- **Finding itself on it:** the saved map keeps the camera's keyframes (the features it tracked, in 3D, and where
+  it saw them from). It compares what the camera sees with them a few times a second and, once two looks agree
+  (or one matches very clearly), it puts the rover on the map. Point the camera at a part it has seen before,
+  facing the same way it was driven; on the corridor drive it found itself within half a second from anywhere
+  along it. Taps on the map are ignored until then.
+- **📍 at the start** is the fallback: put the rover where the map was started, facing the same way, and press it.
+  It's the only way for maps without keyframes (made before this version); saving such a map again adds them.
+- **While it drives on a saved map** it keeps checking against the keyframes once a second and pulls its position
+  half way back to the map each time (*drift fixes* in the panel), so the walls line up with the saved ones.
+- **Maps from recordings:** `python nav.py RECORDING.rrd --save-map corridor` (run on the Jetson, or copy the
+  `RECORDING_navmap.npz` it writes to `~/ugv_maps/corridor.npz`) makes a map from a drive you recorded earlier.
+
+A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path driven).
+
 **How it works** (once per camera frame, about 10 a second on the Jetson; `nav.py` explains each step)
 
 1. **Where am I.** vslam.py's tracker: ORB features on a 640x360 colour frame, put in 3D with the stereo depth,
@@ -197,9 +224,12 @@ the pad on this page, or the rover's own page. It also stops, and says why in th
 
 **What it can't do (yet)**
 
-- **The map lives in memory.** Turning navigation off forgets it; every start is a new map with a new origin.
-- **No loop closure.** On long drives the map slowly drifts, so coming back after 50 m, the walls of the first
-  pass and the second may not line up exactly. Goals are best within a few tens of metres.
+- **No loop closure while mapping.** On a long first drive the map slowly drifts, so coming back after 50 m, the
+  walls of the first pass and the second may not line up exactly. (On a loaded map, the drift fixes above keep it
+  in line with the saved one, but the saved one is only as straight as the drive that made it.)
+- **Recognising a place needs the same view.** It matches what the camera sees, so a corridor driven one way only
+  can't be recognised when the rover faces the other way, and a room that has changed a lot (furniture moved,
+  lights off) may not be recognised. Use *📍 at the start* then.
 - **Blind spots.** The OAK-D Lite sees depth from about 35 cm, and the floor from about 0.5 m in front. Something low
   that appears right in front (a foot, a cable) can be missed; things seen from further away stay in the map.
   Glass, mirrors, black or very thin things give no depth.
@@ -215,12 +245,18 @@ simulates driving it:
 python nav.py ~/Downloads/teleop_20261209_205214.rrd            # opens Rerun: map, path, simulated drive
 python nav.py FILE.rrd --goal 5 -20                              # plan to this point instead (m, map frame)
 python nav.py FILE.rrd --map FILE_navmap.npz --goal 5 -20        # re-plan on the saved map, no replay
+python nav.py FILE.rrd --save-map corridor                       # ...and keep it for the Navigate panel
+python nav.py FILE.rrd --locate FILE_navmap.npz --start 55       # replay from 55 s on the saved map: how fast
+                                                                 # it finds itself, and how far off it is
 ```
 
-It writes `FILE_nav.png` (the map from above with the path) and `FILE_navmap.npz` (the grid). On the 2-minute
+It writes `FILE_nav.png` (the map from above with the path) and `FILE_navmap.npz` (the map, which loads like one
+saved on the rover). On the 2-minute
 corridor drive (about 75 m with two turns) it tracked every frame at 10 per second, measured the camera at 19 cm
 above the floor, and planned the 70 m way back through the corridor in 50 ms. With a box dropped into the
-corridor the path went round it.
+corridor the path went round it. Replayed on its own saved map from 15, 55 and 100 s in (at a different frame rate,
+so not the same pictures), it found itself in 0.4-0.7 s and stayed within 5 cm of the first drive (18 cm at worst,
+2.4° in heading); the office drive replayed on the corridor map never claimed to be there.
 
 ## Setup (once, on the Jetson)
 

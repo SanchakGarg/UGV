@@ -30,6 +30,7 @@
     <span class="sub"><span id="clock">--:--:--</span> · <span id="conn">connecting…</span></span>
   </div>
   <span class="spacer"></span>
+  <div id="sysBar" class="sysbar" title="the Jetson's load"></div>
   <span id="recBadge" class="rec-badge off">○ not recording</span>
 </header>
 
@@ -80,10 +81,17 @@
       <div class="row"><span class="k">doing</span><span id="navWhat" class="v ellip"></span></div>
       <div class="row"><span class="k">tracking</span><span id="navTrack" class="v"></span></div>
       <div class="row"><span class="k">goal</span><span id="navGoal" class="v"></span></div>
+      <div class="row"><span class="k">map</span><span id="navMapName" class="v ellip"></span></div>
       <div class="buttons">
         <button id="btnNav" class="btn green">🧭 start navigation <kbd>n</kbd></button>
         <button id="btnNavHome" class="btn">🏠 back to start <kbd>h</kbd></button>
         <button id="btnNavCancel" class="btn">✖ cancel goal</button>
+      </div>
+      <div class="buttons nav-maps">
+        <select id="navMapSel" title="maps saved on the Jetson"><option value="">no saved maps</option></select>
+        <button id="btnMapLoad" class="btn" title="start navigation on this map">📂 load</button>
+        <button id="btnMapSave" class="btn" title="keep this map on the Jetson to load later">💾 save map</button>
+        <button id="btnMapHere" class="btn hidden" title="the rover is where this map started, facing the same way">📍 at the start</button>
       </div>
     </section>
 

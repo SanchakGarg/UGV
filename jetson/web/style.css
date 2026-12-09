@@ -44,6 +44,16 @@ body {
 .title { display: flex; flex-direction: column; line-height: 1.15; }
 .brand { font-weight: 900; font-size: 20px; letter-spacing: .01em; color: #5a4a8a; }
 .sub { font-size: 12px; color: #7a6fa0; font-family: var(--mono); }
+.sysbar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.sysbar span { padding: 4px 9px; border-radius: 999px; background: rgba(255, 255, 255, .7); color: #5a4a8a;
+  font: 700 12px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sysbar span b { font-weight: 600; color: #8a80b0; margin-right: 4px; }
+.sysbar span.hot { background: #fff0c7; color: #9a6c00; }
+.sysbar span.bad { background: var(--red); color: #fff; }
+.sysbar span.bad b { color: #ffe3e8; }
+@media (max-width: 760px) { .sysbar span.opt { display: none; } }
+.nav-maps select { flex: 1 1 140px; min-width: 0; padding: 7px 8px; border-radius: 12px; border: 2px solid #e4def5;
+  background: #fff; font: inherit; color: inherit; }
 .rec-badge { padding: 6px 14px; font-weight: 800; border-radius: 999px; font-size: 13px; transition: transform .2s; }
 .rec-badge.off { background: rgba(255, 255, 255, .7); color: #7a6fa0; }
 .rec-badge.on { background: var(--red); color: #fff; box-shadow: 0 0 0 4px rgba(255, 93, 115, .2); }

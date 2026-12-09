@@ -289,8 +289,26 @@ function render() {
   renderCamera();
   renderRecording();
   renderNav();
+  renderSys();
   renderLog(st.log);
   renderSettings();
+}
+
+function renderSys() {
+  const s = st.sys || {}, out = [];
+  const chip = (label, val, cls = "", opt = false) =>
+    out.push(`<span class="${cls}${opt ? " opt" : ""}"><b>${label}</b>${val}</span>`);
+  const lvl = (v, hot, bad) => (v >= bad ? "bad" : v >= hot ? "hot" : "");
+  if (s.cpu != null) chip("CPU", `${s.cpu}%`, lvl(s.cpu, 80, 95));
+  if (s.gpu != null) chip("GPU", `${s.gpu}%`, lvl(s.gpu, 80, 95), true);
+  if (s.mem) chip("RAM", `${s.mem[0].toFixed(1)}/${s.mem[1].toFixed(0)} GB`, lvl(s.mem[0] / s.mem[1], 0.8, 0.92));
+  if (s.temp != null) chip("🌡", `${s.temp}°C`, lvl(s.temp, 75, 88));
+  if (s.disk != null) chip("disk", `${s.disk < 10 ? s.disk.toFixed(1) : Math.round(s.disk)} GB free`,
+    s.disk < 2 ? "bad" : s.disk < 8 ? "hot" : "", true);
+  const html = out.join("");
+  const bar = $("sysBar");
+  if (bar.innerHTML !== html) bar.innerHTML = html;
+  bar.title = `the Jetson's load${s.temp_of ? ` · hottest sensor: ${s.temp_of}` : ""}`;
 }
 
 function renderRover() {
@@ -637,7 +655,7 @@ function settingsSaved(m) {
 // changes (about once a second); the rover, its path and the goal are drawn on top from the state, 10 times a second.
 // Tap to send the rover there; drag to look around; the wheel or the buttons zoom.
 const NAV_TEXT = {
-  off: ["off", "grey"], starting: ["starting…", "yellow"], mapping: ["mapping", "cyan"], planning: ["planning", "cyan"],
+  off: ["off", "grey"], starting: ["starting…", "yellow"], locating: ["locating…", "yellow"], mapping: ["mapping", "cyan"], planning: ["planning", "cyan"],
   driving: ["driving", "green"], blocked: ["blocked", "yellow"], lost: ["lost", "red"], waiting: ["waiting", "yellow"],
   arrived: ["arrived", "green"],
 };
@@ -669,18 +687,20 @@ function renderNav() {
   const on = !!n.on;
   $("btnNav").innerHTML = on ? "⏹ stop navigation <kbd>n</kbd>" : "🧭 start navigation <kbd>n</kbd>";
   $("btnNav").className = `btn ${on ? "navon" : "green"}`;
-  $("btnNavHome").disabled = !on || !n.home;
+  $("btnNavHome").disabled = !on || !n.home || n.located === false;
   $("btnNavCancel").disabled = !on || !n.goal;
   const what = {
-    off: "off · the map and position start fresh each time it's turned on",
+    off: "off · start a new map, or load a saved one below",
     starting: n.why || "waiting for the camera",
     mapping: n.why || "mapping as it moves · tap the map to send the rover there",
     planning: "finding a way", driving: st.drive.auto ? "driving itself to the goal" : "driving to the goal",
     blocked: n.why || "blocked", lost: n.why || "lost", waiting: n.why || "waiting",
     arrived: "arrived · tap the map for the next goal",
+    locating: n.why || "finding itself on the map",
   }[n.st] || n.why || n.st;
-  $("navWhat").textContent = what;
-  $("navWhat").className = `v ellip ${n.st === "lost" || n.st === "blocked" ? "warn" : ""}`;
+  const note = nav.note && Date.now() - nav.note[1] < 4000 ? nav.note[0] : null;
+  $("navWhat").textContent = note || what;
+  $("navWhat").className = `v ellip ${note || n.st === "lost" || n.st === "blocked" ? "warn" : ""}`;
   if (on && n.track) {
     const tr = { visual: "vision", "imu+visual": "vision + IMU", imu: "IMU only (no features)", start: "vision" }[n.track] || n.track;
     $("navTrack").innerHTML = `${n.track === "imu" ? '<span class="warn">' : '<span class="ok">'}● ${tr}</span> ` +
@@ -690,6 +710,7 @@ function renderNav() {
   $("navGoal").innerHTML = n.goal
     ? `(${n.goal[0].toFixed(1)}, ${n.goal[1].toFixed(1)}) m${n.d != null ? ` · <b>${n.d.toFixed(1)} m</b> to go` : ""}`
     : '<span class="dim">none: tap the map</span>';
+  renderMaps(n, on);
   if (n.img != null && n.img !== nav.v && !nav.loading) loadNavMap(n.img);
   if (!on && n.img == null) { nav.img = null; nav.meta = null; nav.v = null; }
   $("navEmpty").classList.toggle("hidden", !!(nav.img || (on && n.pose)));
@@ -805,6 +826,11 @@ navCanvas.addEventListener("pointerup", (e) => {
   const d = nav.drag;
   nav.drag = null;
   if (!d || d.moved || !st || !st.nav || !st.nav.on) return;
+  if (st.nav.located === false) {
+    nav.note = ["not on the map yet: let it look around somewhere it has been, or press 📍 at the start", Date.now()];
+    renderNav();
+    return;
+  }
   const r = navCanvas.getBoundingClientRect();
   const [x, y] = navPxToWorld(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
   cmd("nav", { op: "goal", x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
@@ -813,4 +839,55 @@ navCanvas.addEventListener("pointercancel", () => { nav.drag = null; });
 window.addEventListener("resize", drawNav);
 $("btnNav").onclick = () => cmd("nav", "toggle");
 $("btnNavHome").onclick = () => cmd("nav", "home");
+
+// ---- saved maps
+const maps = { seq: null, list: [], busy: false };
+function fmtAgo(t) {
+  const s = Date.now() / 1000 - t;
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return new Date(t * 1000).toLocaleDateString();
+}
+async function loadMapList() {
+  maps.busy = true;
+  try {
+    const r = await fetch("/api/maps", { cache: "no-store" });
+    const j = await r.json();
+    maps.list = j.maps || [];
+    const sel = $("navMapSel"), keep = sel.value;
+    sel.innerHTML = maps.list.length
+      ? maps.list.map((m) => `<option value="${m.name}">${m.name} · ${(m.size / 1e6).toFixed(1)} MB · ${fmtAgo(m.saved)}</option>`).join("")
+      : '<option value="">no saved maps yet</option>';
+    if (keep && maps.list.some((m) => m.name === keep)) sel.value = keep;
+  } catch (e) { /* next state tries again */ maps.seq = null; }
+  maps.busy = false;
+}
+function renderMaps(n, on) {
+  if (st.maps_seq !== maps.seq && !maps.busy) { maps.seq = st.maps_seq; loadMapList(); }
+  const name = n.map_name;
+  $("navMapName").innerHTML = !on ? '<span class="dim">load a saved one, or start a new one</span>'
+    : `${name ? `<b>${name}</b>` : "new map"} · ` + (n.located === false
+      ? '<span class="warn">finding where it is on it…</span>'
+      : `<span class="dim">${n.fixes ? `${n.fixes} drift fixes · ` : ""}${n.saved
+        ? `saved ${fmtAgo(n.saved)}, press 💾 again to keep what's new` : "not saved until you press 💾"}</span>`);
+  $("btnMapLoad").disabled = !maps.list.length;
+  $("btnMapSave").disabled = !on || n.located === false;
+  $("btnMapHere").classList.toggle("hidden", !(on && n.located === false));
+}
+$("btnMapLoad").onclick = () => {
+  const name = $("navMapSel").value;
+  if (!name) return;
+  if (st.nav && st.nav.on && !confirm(`Load "${name}"? The map it has now is kept only if you saved it.`)) return;
+  cmd("nav", { op: "load", name });
+};
+$("btnMapSave").onclick = () => {
+  const n = st.nav || {};
+  const d = new Date(), p = (v) => String(v).padStart(2, "0");
+  const def = n.map_name && n.map_name !== "last-session" ? n.map_name
+    : `map-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  const name = prompt("Save the map as (letters, digits, - and _):", def);
+  if (name) cmd("nav", { op: "save", name });
+};
+$("btnMapHere").onclick = () => cmd("nav", "here");
 $("btnNavCancel").onclick = () => cmd("nav", "clear");
