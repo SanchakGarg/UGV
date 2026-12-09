@@ -67,8 +67,9 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   camera connects but sends nothing for 4 s, it's restarted as well. A recording keeps going through a camera
   restart, and its video resumes at the next keyframe.
 - **Depth.** A recording also has stereo depth: 640x360 16-bit millimetres, aligned to the colour camera
-  (`depth/image`, lossless PNG), with its pinhole (`depth`, so the Rerun viewer shows it in 3D) and the OAK's full
-  calibration (`calibration`). The default is 15 fps, about 3 MB/s on top of the video. The stereo cameras only run while
+  (`world/rover/camera/depth`, lossless PNG), and the OAK's full calibration (`calibration`). The camera's pinhole
+  and its mount on the rover (`--cam-xyz`, default 0.15 0 0.10 m) are logged too, so the *3D* view shows the depth
+  as a point cloud in front of the rover box, turning with the IMU. The default is 15 fps, about 3 MB/s on top of the video. The stereo cameras only run while
   recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
   drops depth.
 - **Settings panel.** Max fps, resolution, bitrate, depth and depth fps, speed,
@@ -181,6 +182,31 @@ rover telemetry.
 Size at the defaults (24 fps, JPEG 90, depth on) is about 8-15 MB/s, mostly depth. `--no-depth` makes it much smaller.
 `--lossless` makes it much bigger. The Recording panel shows the live size and rate. Other options: `--fps`, `--jpeg`
 (0 = raw), `--preset ROBOTICS`, `--speed`, `--turn`. `python teleop.py -h` lists them all.
+
+### The video says "failed to decode" / "can't find ffmpeg"
+
+The video in a recording is H.264, exactly as the OAK made it. Rerun's desktop viewer decodes H.264 with
+**FFmpeg**, which has to be installed on the computer you watch on (not the Jetson):
+
+- Windows: `winget install --id Gyan.FFmpeg -e`, then close and reopen the terminal and Rerun
+- macOS: `brew install ffmpeg`
+- Ubuntu: `sudo apt install ffmpeg`
+
+Check with `ffmpeg -version`. If Rerun still can't find it, set the path to `ffmpeg.exe` in the viewer's Settings
+(*Video* → *FFmpeg path*). Or open the file in the browser viewer, which decodes with the browser:
+`rerun --web-viewer teleop_….rrd`.
+
+### What's in a recording? `rrd_check.py`
+
+```bash
+python rrd_check.py ~/ugv_recordings/teleop_20261209_150000.rrd
+```
+
+For the video and the depth: number of frames, frame rate, and gaps. For the depth it also shows how many pixels
+have a depth value, overall and per half of the picture (left/right/top/bottom), and the distances seen. Depth is
+0 (missing) where it's closer than about 35 cm (the OAK-D Lite's minimum), on plain surfaces with no texture to
+match (white walls, smooth floor), in bright sun or darkness, and in a strip at the left edge that only one mono
+camera sees.
 
 ### "Failed to decode frame ... exceeds file size"
 

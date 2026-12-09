@@ -18,7 +18,8 @@ neither can hold up the other or driving.
 
 A recording (`r`) holds, on one wall-clock timeline "time":
   camera/rgb      4K H.264 video (rr.VideoStream)
-  depth/image     stereo depth, 640x360 16-bit mm, aligned to the colour camera (pinhole on depth, for 3D)
+  world/rover/camera/depth   stereo depth, 640x360 16-bit mm, aligned to the colour camera; with the camera's
+                             pinhole and mount (--cam-xyz), it shows as a point cloud in the 3D view
   calibration     the OAK's calibration
   rover/*         drive command, motor target / duty / current, IMU, battery, arm state (as in teleop.py)
   world/rover     orientation from the board's BNO055
@@ -158,8 +159,8 @@ def layout() -> rrb.Blueprint:
             rrb.Vertical(
                 rrb.Spatial2DView(origin="camera/rgb", name="RGB 4K"),
                 rrb.Horizontal(
-                    rrb.Spatial2DView(origin="depth", name="Depth"),
-                    rrb.Spatial3DView(origin="depth", name="Depth 3D"),
+                    rrb.Spatial2DView(origin="world/rover/camera", name="Depth"),
+                    rrb.Spatial3DView(origin="world", name="3D: rover + depth"),
                 ),
                 rrb.TextLogView(origin="log", name="Log"),
                 row_shares=[4, 3, 1],
@@ -575,14 +576,18 @@ class Camera:
         if self.depth_path != self.rec.path:  # a new recording
             self.depth_path, self.depth_frames = self.rec.path, 0
         self.depth_frames += 1
-        self.rec.write("depth/image", rr.EncodedDepthImage(png, media_type="image/png", meter=1000.0,
+        self.rec.write("world/rover/camera/depth", rr.EncodedDepthImage(png, media_type="image/png", meter=1000.0,
                                                           colormap="turbo", depth_range=[200.0, 8000.0]),
                        t, block=True)
 
     def on_calib(self, K, size, calib_json: str) -> None:
-        """The depth image's pinhole (so Rerun can show it in 3D) and the OAK's calibration, in every recording."""
-        self.rec.set_static("depth", rr.Pinhole(image_from_camera=K, resolution=size,
-                                                camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.3))
+        """Where the camera sits on the rover, its pinhole (so the 3D view shows depth as a point cloud that turns
+        with the rover's IMU orientation), and the OAK's calibration, in every recording."""
+        # optical frame (x right, y down, z forward) -> rover (x forward, y left, z up)
+        self.rec.set_static("world/rover/camera", rr.Transform3D(
+            translation=self.a.cam_xyz, mat3x3=[[0, 0, 1], [-1, 0, 0], [0, -1, 0]]))
+        self.rec.set_static("world/rover/camera", rr.Pinhole(
+            image_from_camera=K, resolution=size, camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.3))
         if calib_json:
             self.rec.set_static("calibration", rr.TextDocument(calib_json, media_type="text/plain"))
 
@@ -983,6 +988,8 @@ def main() -> None:
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
+    ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
+                    help="camera position on the rover, m (x forward, y left, z up), for the 3D view")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
