@@ -867,10 +867,13 @@ async function loadMapList() {
     const j = await r.json();
     maps.list = j.maps || [];
     const sel = $("navMapSel"), keep = sel.value;
+    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     sel.innerHTML = maps.list.length
-      ? maps.list.map((m) => `<option value="${m.name}">${m.name} · ${(m.size / 1e6).toFixed(1)} MB · ${fmtAgo(m.saved)}</option>`).join("")
-      : '<option value="">no saved maps yet</option>';
-    if (keep && maps.list.some((m) => m.name === keep)) sel.value = keep;
+      ? maps.list.map((m) => `<option value="${esc(m.path)}">${esc(m.name)} · ${(m.size / 1e6).toFixed(1)} MB · ` +
+          `${fmtAgo(m.saved)}${m.dir ? ` · in ${esc(m.dir)}` : ""}</option>`).join("")
+      : `<option value="">no saved maps (looked in ${esc(j.dir || "~/ugv_maps")})</option>`;
+    sel.title = `maps saved in ${j.dir || "~/ugv_maps"}` + (maps.list.some((m) => m.dir) ? ", and others found elsewhere" : "");
+    if (keep && maps.list.some((m) => m.path === keep)) sel.value = keep;
   } catch (e) { /* next state tries again */ maps.seq = null; }
   maps.busy = false;
 }
@@ -892,10 +895,12 @@ function renderMaps(n, on) {
   $("btnMapHere").classList.toggle("hidden", !(on && n.located === false));
 }
 $("btnMapLoad").onclick = () => {
-  const name = $("navMapSel").value;
-  if (!name) return;
+  const path = $("navMapSel").value;
+  const m = maps.list.find((x) => x.path === path);
+  if (!m) return;
+  const name = m.name;
   if (st.nav && st.nav.on && !confirm(`Load "${name}"? The map it has now is kept only if you saved it.`)) return;
-  cmd("nav", { op: "load", name });
+  cmd("nav", { op: "load", name, path });
 };
 $("btnMapSave").onclick = () => {
   const n = st.nav || {};

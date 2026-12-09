@@ -1463,18 +1463,64 @@ def map_path(maps_dir, name):
     return os.path.join(d, map_name(name) + ".npz")
 
 
-def list_maps(maps_dir):
-    """Saved maps, newest first: [{name, size, saved}]."""
+def list_maps(maps_dir, only_navmap=False):
+    """Saved maps in one folder, newest first: [{name, path, size, saved}]. only_navmap: just the *_navmap.npz that
+    `nav.py RECORDING` writes next to a recording."""
     d = os.path.expanduser(maps_dir or MAPS_DIR)
     out = []
     try:
         for f in os.listdir(d):
-            if f.endswith(".npz") and not f.endswith(".tmp.npz"):
-                st = os.stat(os.path.join(d, f))
-                out.append({"name": f[:-4], "size": st.st_size, "saved": st.st_mtime})
-    except FileNotFoundError:
+            if not f.endswith(".npz") or f.endswith(".tmp.npz") or (only_navmap and not f.endswith("_navmap.npz")):
+                continue
+            p = os.path.join(d, f)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if os.access(p, os.R_OK):
+                out.append({"name": f[:-4], "path": p, "size": st.st_size, "saved": st.st_mtime})
+    except OSError:  # missing, or not ours to read
         pass
     return sorted(out, key=lambda m: -m["saved"])
+
+
+def find_maps(maps_dir, rec_dirs=()):
+    """Maps wherever they may have been saved: the maps folder first, then ~/ugv_maps of this user, of root (a run
+    with sudo) and of other users, and navmaps next to recordings. Each says which folder (`dir`) it's in."""
+    import glob
+    main = os.path.realpath(os.path.expanduser(maps_dir or MAPS_DIR))
+    dirs = [main, os.path.expanduser(MAPS_DIR), "/root/ugv_maps", *sorted(glob.glob("/home/*/ugv_maps")),
+            *sorted(glob.glob("/Users/*/ugv_maps"))]
+    seen, out = set(), []
+    for d in dirs:
+        r = os.path.realpath(d)
+        if r in seen:
+            continue
+        seen.add(r)
+        for m in list_maps(r):
+            m["dir"] = "" if r == main else r
+            out.append(m)
+    for d in rec_dirs:
+        r = os.path.realpath(os.path.expanduser(d))
+        if r in seen:
+            continue
+        seen.add(r)
+        for m in list_maps(r, only_navmap=True):
+            m["dir"] = r
+            out.append(m)
+    return sorted(out, key=lambda m: (m["dir"] != "", -m["saved"]))
+
+
+AUTOSAVE_KEEP = 3   # last-session, last-session-2, last-session-3: an autosave never wipes out the one before
+
+
+def rotate_autosaves(maps_dir):
+    d = os.path.expanduser(maps_dir or MAPS_DIR)
+    names = [AUTOSAVE] + [f"{AUTOSAVE}-{i}" for i in range(2, AUTOSAVE_KEEP + 1)]
+    for older, newer in reversed(list(zip(names[1:], names[:-1]))):
+        src = os.path.join(d, newer + ".npz")
+        if os.path.exists(src):
+            os.replace(src, os.path.join(d, older + ".npz"))
 
 
 def _command(core, op, args, log, maps_dir=None):
@@ -1484,9 +1530,9 @@ def _command(core, op, args, log, maps_dir=None):
         else:
             log("Navigation: not on the map yet, can't go anywhere", "w")
     elif op == "load":
-        path = map_path(maps_dir, args.get("name"))
+        path = args.get("path") or map_path(maps_dir, args.get("name"))
         if not os.path.exists(path):
-            log(f"Navigation: no saved map called {map_name(args.get('name'))}", "e")
+            log(f"Navigation: no saved map at {path}", "e")
             return
         core.clear_goal()
         n = core.load_map(path, fixed=args.get("fixed", True))
@@ -1496,15 +1542,21 @@ def _command(core, op, args, log, maps_dir=None):
     elif op == "save":
         name = map_name(args.get("name") or core.map_name)
         t0 = time.perf_counter()
+        path = map_path(maps_dir, name)
         try:
-            n, new = core.save_map(map_path(maps_dir, name), name)
+            if name == AUTOSAVE:
+                rotate_autosaves(maps_dir)
+            n, new = core.save_map(path, name)
         except RuntimeError as e:
-            log(f"Navigation: can't save: {e}", "w")
+            log(f"Navigation: can't save {name}: {e}", "w")
+            return None
+        except OSError as e:
+            log(f"Navigation: couldn't write {path}: {e}", "e")
             return None
         if name != AUTOSAVE:
             core.map_name = name
             core.saved_t = time.time()
-        log(f"Navigation: saved map {name} ({n} keyframes, {new} new) in {time.perf_counter() - t0:.1f} s")
+        log(f"Navigation: saved map {name} ({n} keyframes, {new} new) to {path} in {time.perf_counter() - t0:.1f} s")
         return ("saved", name)
     elif op == "fix":
         err = core.fix_map(args.get("on", True))

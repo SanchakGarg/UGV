@@ -1269,11 +1269,14 @@ class App:
                 self.nav.command("goto", x=x, y=y)
             elif op in ("load", "save") and isinstance(v, dict):
                 name = N.map_name(v.get("name"))
-                if op == "load" and not os.path.exists(N.map_path(self.a.maps, name)):
-                    self.log(f"No saved map called {name}", "w")
-                    return
                 if op == "load":
-                    self.nav.command(op, name=name, fixed=bool(v.get("fixed", True)))
+                    # only a file that's on the list (from any of the folders searched), never any path at all
+                    found = {m["path"]: m for m in self.find_maps()}
+                    path = v.get("path") if v.get("path") in found else N.map_path(self.a.maps, name)
+                    if path not in found:
+                        self.log(f"No saved map called {name}", "w")
+                        return
+                    self.nav.command(op, name=found[path]["name"], path=path, fixed=bool(v.get("fixed", True)))
                 else:
                     self.nav.command(op, name=name)
             elif op == "fix" and isinstance(v, dict):
@@ -1430,9 +1433,12 @@ class App:
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"',
                                                "Content-Type": "application/octet-stream"})
 
+    def find_maps(self):
+        return N.find_maps(self.a.maps, [self.a.out])
+
     async def api_maps(self, request):
         """Saved navigation maps, newest first."""
-        return web.json_response({"maps": N.list_maps(self.a.maps), "dir": self.a.maps,
+        return web.json_response({"maps": self.find_maps(), "dir": os.path.realpath(os.path.expanduser(self.a.maps)),
                                   "loaded": self.nav.status.get("map_name")})
 
     async def navmap(self, request):

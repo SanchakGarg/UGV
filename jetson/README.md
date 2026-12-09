@@ -193,8 +193,12 @@ Besides the video, depth and IMU, the recording then has what navigation thought
 A map can be kept and used again, so the rover doesn't have to explore a place every time:
 
 - **Save:** *💾 save map* while navigation is on asks for a name and keeps the map on the Jetson, in
-  `~/ugv_maps/NAME.npz` (`--maps` changes the folder). Saving again under the same name adds what's new. Turning
-  navigation off also saves it as **last-session**, so nothing is lost by accident.
+  `~/ugv_maps/NAME.npz` (`--maps` changes the folder); the Log says the full path. Saving again under the same name
+  adds what's new. Turning navigation off also saves it as **last-session**, and the two before it are kept as
+  **last-session-2** and **-3**, so nothing is lost by accident.
+- **The list** shows the maps folder first, then maps found in other places a map may have ended up: `~/ugv_maps`
+  of root (a run with `sudo`) and of other users, and `*_navmap.npz` next to the recordings (`nav.py RECORDING`).
+  Those say which folder they're in; loading one works the same, and saving it puts it in the maps folder.
 - **Load:** pick a map in the list under the Navigate panel and press *📂 load*. Navigation starts (if it was off)
   with that map, **fixed** (below), and the panel says *locating…*: the rover doesn't know where it is on the map
   yet.
