@@ -230,7 +230,7 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   the rover's middle). The camera's height above the floor is found on its own.
 - **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward.
 - **Turning on your rover:** navigation sends the same `drive` commands as the keys (`x` > 0 turns right, like
-  `d`). Its steering is deliberately gentle (`k_turn` 0.3 in `OPTIONS`): the pose it steers by is a few tenths of
+  `d`). Its steering is deliberately gentle (`k_turn` 0.5 in `OPTIONS`, half of what overshot; 0.3 was too weak to turn): the pose it steers by is a few tenths of
   a second old by the time the wheels act (camera, depth, tracking, the 20 Hz drive loop, the board's ramp), and
   a strong correction overshoots: a 90° turn swings to 180° and back, and straight lines zigzag.
 - **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no

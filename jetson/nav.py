@@ -55,7 +55,7 @@ OPTIONS = dict(
     speed=0.35,          # drive command when going straight
     turn=0.5,            # largest turn command
     min_turn=0.30,       # smallest turn command that turns the rover on the spot
-    k_turn=0.3,          # turn command per radian of heading error: low, because the pose arrives late (camera,
+    k_turn=0.5,          # turn command per radian of heading error: half of 1.0, because the pose arrives late (camera,
                          # depth, tracking, the drive loop, the motors' ramp: a few tenths of a second) and a strong
                          # correction overshoots (a 90 degree turn swings to 180 and back; straight lines zigzag)
     lookahead=0.5,
