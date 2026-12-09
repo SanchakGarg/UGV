@@ -6,7 +6,9 @@ here means that only this process dies; the web page and driving carry on, and t
 The OAK is asked for as little as possible, because every job costs it power:
   - only when pf["colour"] (someone watching, or recording video): ONE colour output at the recording size into
     ONE H.264 encoder. The same frames are recorded and shown in the browser; nothing else is scaled or encoded;
-  - only when pf["depth"] (teleop_web asks for it only while recording): the two mono cameras and stereo depth.
+  - only when pf["depth"] (teleop_web asks for it only while recording): the two mono cameras and stereo depth;
+  - its IMU (if it has one), accelerometer and gyro at 200 Hz: tiny, and on the camera's own clock, which is what
+    visual-inertial SLAM wants. The parent only keeps it while recording.
 
 One call to run() is one camera session with one set of settings. Everything goes back to the parent as tuples on
 `out` (a multiprocessing queue):
@@ -14,7 +16,8 @@ One call to run() is one camera session with one set of settings. Everything goe
     ("log", text, level)                 a line for the log
     ("video", bytes, is_keyframe, t)     one H.264 frame (t: host monotonic seconds)
     ("depth", png_bytes, t)              one 16-bit PNG depth frame (mm), aligned to the colour camera
-    ("calib", K, [w, h], calib_json)     once, with depth: the depth image's pinhole, and the OAK's calibration
+    ("imu", [[t, ax, ay, az, gx, gy, gz], ...])   IMU samples (m/s², rad/s), a batch at a time
+    ("calib", K, [w, h], calib_json)     once: the depth image's pinhole, and the OAK's calibration
     ("fps", {"video": f, "depth": f})    once a second
     ("error", text, frames_seen)         the session failed; the process exits after sending it
 """
@@ -64,6 +67,8 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
     colour_on = pf.get("colour", True)
     if depth_on:
         import cv2
+    calib = None
+    try:  # every recording carries the calibration (intrinsics, stereo and IMU extrinsics), for SLAM later
         import json
         calib = device.readCalibration()
         K = calib.getCameraIntrinsics(dai.CameraBoardSocket.CAM_A, *DEPTH_SIZE)
@@ -72,6 +77,13 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
         except Exception:
             cj = ""
         _put(out, ("calib", [list(map(float, r)) for r in K], list(DEPTH_SIZE), cj), wait=1.0)
+    except Exception as e:
+        _put(out, ("log", f"Camera: no calibration ({e})", "w"))
+    try:
+        imu_name = device.getConnectedIMU()
+    except Exception:
+        imu_name = ""
+    imu_on = pf.get("imu", True) and bool(imu_name) and imu_name.upper() != "NONE"
     frames = 0
     with dai.Pipeline(device) as p:
         vq = dq = None
@@ -80,6 +92,23 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
             cam.setRawNumFramesPool(2)
             cam.setOutputsNumFramesPool(3)
+            # Autofocus hunts as the rover moves (blur, and the intrinsics change with it): lock the lens unless
+            # asked not to. "calib" is the position the OAK was calibrated at, so its intrinsics stay right.
+            focus = pf.get("focus", "calib")
+            if focus != "auto":
+                lens = None
+                if focus == "calib" and calib is not None:
+                    try:
+                        lens = int(calib.getLensPosition(dai.CameraBoardSocket.CAM_A))
+                    except Exception:
+                        lens = None
+                if focus != "calib":
+                    lens = int(focus)
+                if not lens:  # no position stored (fixed-focus camera, or old calibration): a far-ish default
+                    lens = 120
+                cam.initialControl.setManualFocus(lens)
+                _put(out, ("log", f"Camera: focus locked at lens position {lens}"
+                                  + (" (as calibrated)" if focus == "calib" else ""), "i"))
             rgb = cam.requestOutput(size, dai.ImgFrame.Type.NV12, fps=fps)  # the one and only colour output
             venc = p.create(dai.node.VideoEncoder).build(rgb, frameRate=fps,
                                                          profile=dai.VideoEncoderProperties.Profile.H264_MAIN,
@@ -103,13 +132,31 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             if pf.get("depth_close"):  # extended disparity: sees down to ~20 cm instead of ~35 cm, costs more work
                 stereo.setExtendedDisparity(True)
             dq = stereo.depth.createOutputQueue(maxSize=4, blocking=False)
+        iq = None
+        if imu_on:
+            imu = p.create(dai.node.IMU)
+            imu.enableIMUSensor([dai.IMUSensor.ACCELEROMETER_RAW, dai.IMUSensor.GYROSCOPE_RAW], 200)
+            imu.setBatchReportThreshold(10)
+            imu.setMaxBatchReports(20)
+            iq = imu.out.createOutputQueue(maxSize=20, blocking=False)
         p.start()
         _put(out, ("status", name))
         what = ([f"{size[0]}x{size[1]} H.264 at {fps:g} fps"] if colour_on else []) \
-            + ([f"depth {DEPTH_SIZE[0]}x{DEPTH_SIZE[1]} at {pf['depth_fps']:g} fps"] if depth_on else [])
+            + ([f"depth {DEPTH_SIZE[0]}x{DEPTH_SIZE[1]} at {pf['depth_fps']:g} fps"] if depth_on else []) \
+            + ([f"IMU {imu_name} at 200 Hz"] if imu_on else [])
         _put(out, ("log", "Camera: " + ", ".join(what), "i"))
         offset = None
-        counts = ({"video": 0} if colour_on else {}) | ({"depth": 0} if depth_on else {})
+        counts = ({"video": 0} if colour_on else {}) | ({"depth": 0} if depth_on else {}) \
+            | ({"imu": 0} if imu_on else {})
+
+        def stamp(msg) -> float:  # host-synced clock; same as time.monotonic() on Linux
+            nonlocal offset
+            t = msg.getTimestamp().total_seconds()
+            if offset is None:
+                gap = time.monotonic() - t
+                offset = gap if abs(gap) > 0.5 else 0.0
+            return t + offset
+
         count_t = last_frame = last_video = time.monotonic()
         while not stop.is_set() and p.isRunning():
             got = False
@@ -118,21 +165,26 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 last_video = time.monotonic()
                 frames += 1
                 counts["video"] += 1
-                t = f.getTimestamp().total_seconds()
-                if offset is None:  # host-synced clock; same as time.monotonic() on Linux
-                    gap = time.monotonic() - t
-                    offset = gap if abs(gap) > 0.5 else 0.0
                 # The recording must not lose frames: wait (briefly) for room rather than drop.
                 _put(out, ("video", bytes(f.getData()), f.getFrameType() == dai.EncodedFrame.FrameType.I,
-                           t + offset), wait=1.0)
+                           stamp(f)), wait=1.0)
             if dq is not None:
                 for f in dq.tryGetAll():
                     got = True
                     counts["depth"] += 1
-                    t = f.getTimestamp().total_seconds() + (offset or 0.0)
+                    t = stamp(f)
                     ok, png = cv2.imencode(".png", f.getFrame(), [cv2.IMWRITE_PNG_COMPRESSION, 1])
                     if ok:  # 16-bit PNG: lossless, about a third of the raw size
                         _put(out, ("depth", png.tobytes(), t), wait=1.0)
+            if iq is not None:  # not counted as "frames": a camera that only sends IMU is still wedged
+                batch = []
+                for msg in iq.tryGetAll():
+                    for pk in msg.packets:
+                        ac, gy = pk.acceleroMeter, pk.gyroscope
+                        batch.append([stamp(gy), ac.x, ac.y, ac.z, gy.x, gy.y, gy.z])
+                if batch:
+                    counts["imu"] += len(batch)
+                    _put(out, ("imu", batch), wait=0.2)
             now = time.monotonic()
             if now - count_t >= 1.0:
                 _put(out, ("fps", {k: v / (now - count_t) for k, v in counts.items()}))

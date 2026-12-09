@@ -376,7 +376,8 @@ def log_telemetry(rec: Recorder, m: dict, t: float) -> None:
         if "q" in imu:
             w, x, y, z = imu["q"]
             rec.write("world/rover", rr.Transform3D(rotation=rr.Quaternion(xyzw=[x, y, z, w])), t)
-        for key, name in (("e", "euler"), ("g", "gyro"), ("a", "accel"), ("l", "linacc")):
+        for key, name in (("e", "euler"), ("g", "gyro"), ("a", "accel"), ("l", "linacc"), ("m", "mag"),
+                          ("cal", "calib")):
             if key in imu:
                 rec.write(f"rover/imu/{name}", rr.Scalars(imu[key]), t)
     pw = m.get("pw") or {}
@@ -397,6 +398,8 @@ def rover_statics(rec: Recorder) -> None:
                         ("rover/imu/gyro", ["x", "y", "z"]),
                         ("rover/imu/accel", ["x", "y", "z"]),
                         ("rover/imu/linacc", ["x", "y", "z"]),
+                        ("rover/imu/mag", ["x", "y", "z"]),
+                        ("rover/imu/calib", ["system", "gyro", "accel", "mag"]),
                         ("rover/cmd", ["throttle", "turn"]),
                         ("oak/imu/accel", ["x", "y", "z"]),
                         ("oak/imu/gyro", ["x", "y", "z"])):

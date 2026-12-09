@@ -56,7 +56,7 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
 REC_SIZES = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720]]
-CAMERA_KEYS = ("video", "fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
+CAMERA_KEYS = ("video", "fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close", "focus")
 DEPTH_PRESETS = ["DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "FAST_DENSITY", "DENSITY", "HIGH_DETAIL"]
 
 
@@ -91,6 +91,16 @@ def _choice(choices):
     return clean
 
 
+def _focus(v):
+    """"calib" (locked where the OAK was calibrated), "auto", or a lens position 0-255 (bigger = closer)."""
+    if v in ("calib", "auto"):
+        return v
+    v = int(v)
+    if not 0 <= v <= 255:
+        raise ValueError("lens position must be 0–255")
+    return v
+
+
 def _folder(v):
     v = str(v).strip()
     if not v:
@@ -107,6 +117,7 @@ EDITABLE = {
     "depth_fps": _num(float, 1, 30),
     "depth_preset": _choice(DEPTH_PRESETS),
     "depth_close": bool,
+    "focus": _focus,
     "speed": _num(float, 0.05, 1.0),
     "turn": _num(float, 0.1, 2.0),
     "rate": _num(float, 5, 50),
@@ -524,7 +535,8 @@ class Camera:
         target = getattr(importlib.import_module(mod), fn)
         step = self.ladder_step()
         self.profile = dict(rec=step["size"], fps=step["fps"], colour=colour, depth=depth, depth_fps=step["depth_fps"],
-                            depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, why=step["why"])
+                            depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, focus=self.a.focus,
+                            why=step["why"])
         self.q = self.ctx.Queue(maxsize=64)
         self.stop_ev = self.ctx.Event()
         self.proc = self.ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
@@ -587,6 +599,8 @@ class Camera:
                     self.on_video(msg[1], msg[2], msg[3])
                 elif kind == "depth":
                     self.on_depth(msg[1], msg[2])
+                elif kind == "imu":
+                    self.on_imu(msg[1])
                 elif kind == "calib":
                     self.on_calib(msg[1], msg[2], msg[3])
                 elif kind == "fps":
@@ -663,6 +677,15 @@ class Camera:
         self.rec.write("world/rover/camera/depth", rr.EncodedDepthImage(png, media_type="image/png", meter=1000.0,
                                                           colormap="turbo", depth_range=[200.0, 8000.0]),
                        t, block=True)
+
+    def on_imu(self, batch) -> None:
+        """The OAK's accelerometer (m/s²) and gyro (rad/s), in the camera's IMU frame (see calibration), while
+        recording."""
+        if not self.rec.active:
+            return
+        for t, ax, ay, az, gx, gy, gz in batch:
+            self.rec.write("oak/imu/accel", rr.Scalars([ax, ay, az]), t, block=True)
+            self.rec.write("oak/imu/gyro", rr.Scalars([gx, gy, gz]), t, block=True)
 
     def _ready(self) -> None:
         """A waiting recording starts at the first frame it will keep, once the camera runs what it needs."""
@@ -1162,6 +1185,9 @@ def main() -> None:
                          "with noise (default DEFAULT)")
     ap.add_argument("--depth-close", action="store_true",
                     help="extended disparity: depth down to ~20 cm instead of ~35 cm (more work for the OAK)")
+    ap.add_argument("--focus", type=_focus, default="calib",
+                    help="colour camera focus: calib (locked at the calibrated lens position, default), auto "
+                         "(autofocus, can hunt and blur), or a lens position 0-255 (bigger = closer)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
                     help="camera position on the rover, m (x forward, y left, z up), for the 3D view")
     ap.add_argument("--settings", default=SETTINGS,

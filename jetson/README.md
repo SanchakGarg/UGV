@@ -99,6 +99,13 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   as a point cloud in front of the rover box, turning with the IMU. The default is 15 fps, about 0.5 MB/s on top of the video. The stereo cameras only run while
   recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
   drops depth.
+- **IMUs.** Every recording has the OAK's own IMU (accelerometer m/s² and gyro rad/s at 200 Hz, on the camera's
+  clock, `oak/imu/*`) and the board's BNO055 (`rover/imu/*`, orientation in `world/rover`). The calibration is in
+  every file too, with the IMU-to-camera extrinsics.
+- **Focus.** The OAK-D Lite's autofocus hunts while the rover moves, which blurs the video and changes the
+  intrinsics under SLAM. So by default the lens is locked where the OAK was calibrated (sharp from about 1 m out).
+  *Settings → focus* (or `--focus`) can also lock it at a lens position 0-255 (bigger is closer) or turn autofocus
+  back on (`--focus auto`).
 - **Choose what a recording keeps.** The *Video* and *Depth* switches in the Recording panel (or `--no-video`,
   `--no-depth`, or the Settings checkboxes) pick what goes in the file, and they're saved. The OAK only runs what's
   needed: depth only starts the stereo cameras, video only starts the colour camera and encoder, and with both off
@@ -207,7 +214,8 @@ rover telemetry.
 | `oak/imu/accel`, `oak/imu/gyro` | the OAK's IMU at 200 Hz, if it has one |
 | `rover/cmd` | throttle and turn sent |
 | `rover/motors/{target,duty,amps}` | per motor |
-| `rover/imu/*`, `rover/power/*`, `rover/state` | BNO055, INA226, armed / e-stop / failsafe |
+| `rover/imu/{euler,gyro,accel,linacc,mag,calib}` | the board's BNO055 at the telemetry rate (`tel_hz`, up to 50): heading/roll/pitch °, gyro °/s, accel and linear accel m/s², magnetometer µT, calibration 0-3 (system, gyro, accel, mag) |
+| `rover/power/*`, `rover/state` | INA226, armed / e-stop / failsafe |
 | `log` | board log, acks, keys (arm, stop...), markers |
 | `calibration` | the OAK's full calibration as JSON, for stereo / VSLAM work later |
 
