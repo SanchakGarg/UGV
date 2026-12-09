@@ -1,4 +1,4 @@
-// UGV teleop, web: talks to teleop_web.py over a WebSocket, shows the MJPEG feed, sends the keys you hold.
+// UGV teleop, web: talks to teleop_web.py over a WebSocket, plays the camera's H.264 live, sends the keys you hold.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -123,20 +123,90 @@ for (const b of document.querySelectorAll("button")) b.addEventListener("keydown
 
 // ------------------------------------------------------------------ camera feed
 
-// Hiding the live view only stops this browser's stream; the camera keeps running and recording.
+// The live view is the camera's own H.264 stream (the same frames that get recorded), repackaged by the Jetson as
+// fragmented MP4 and decoded here with Media Source Extensions. Watching is what makes the camera run: with the view
+// hidden (v) and nothing recording, the OAK is idle.
 let viewOn = localStorage.getItem("ugvView") !== "off";
+const player = { ws: null, ms: null, sb: null, queue: [], last: 0, error: "" };
+
+function stopFeed() {
+  const p = player, v = $("feed");
+  if (p.ws) { const ws = p.ws; p.ws = null; ws.close(); }
+  p.ms = p.sb = null;
+  p.queue = [];
+  if (v.getAttribute("src")) { URL.revokeObjectURL(v.src); v.removeAttribute("src"); v.load(); }
+}
 
 function startFeed() {
-  const img = $("feed");
-  img.onerror = () => { if (viewOn) setTimeout(startFeed, 2000); };
-  if (viewOn) img.src = `/video.mjpg?t=${Date.now()}`; // a fresh connection after every reconnect
+  stopFeed();
+  if (!viewOn) return;
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  if (!MS) { player.error = "this browser can't play the live view (no Media Source Extensions)"; return; }
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live`);
+  ws.binaryType = "arraybuffer";
+  player.ws = ws;
+  ws.onmessage = (ev) => {
+    if (player.ws !== ws) return;
+    if (typeof ev.data === "string") {
+      const m = JSON.parse(ev.data);
+      if (m.t === "init") newSource(m); // first frame, or the camera restarted: a fresh decoder
+      return;
+    }
+    player.queue.push(ev.data);
+    pump();
+  };
+  ws.onclose = () => { if (player.ws === ws) { player.ws = null; setTimeout(() => { if (viewOn && !player.ws) startFeed(); }, 1500); } };
 }
+
+function newSource(m) {
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  const type = `video/mp4; codecs="${m.codec}"`;
+  if (!MS.isTypeSupported(type)) { player.error = `this browser can't decode ${m.codec} (${m.w}×${m.h})`; return; }
+  player.error = "";
+  const v = $("feed");
+  if (v.getAttribute("src")) URL.revokeObjectURL(v.src);
+  const ms = new MS();
+  player.ms = ms; player.sb = null;
+  player.queue = player.queue.slice(-1); // keep the init segment that follows this message
+  v.disableRemotePlayback = true;
+  v.src = URL.createObjectURL(ms);
+  ms.addEventListener("sourceopen", () => {
+    if (player.ms !== ms) return;
+    const sb = ms.addSourceBuffer(type);
+    sb.mode = "sequence"; // fragments play back to back, so a skip (slow Wi-Fi) leaves no gap to stall on
+    sb.addEventListener("updateend", pump);
+    player.sb = sb;
+    pump();
+  }, { once: true });
+}
+
+function pump() {
+  const sb = player.sb;
+  if (!sb || sb.updating || !player.queue.length) return;
+  try {
+    sb.appendBuffer(player.queue.shift());
+    player.last = performance.now();
+  } catch (e) {
+    player.error = `live view: ${e.name}`;
+    startFeed(); // start over: new init segment, next keyframe
+  }
+}
+
+// Stay live: jump to the newest frame when behind, keep playing, and drop what's long gone.
+setInterval(() => {
+  const v = $("feed"), sb = player.sb;
+  if (!sb || !v.buffered.length) return;
+  const end = v.buffered.end(v.buffered.length - 1);
+  if (end - v.currentTime > 0.5) v.currentTime = Math.max(0, end - 0.1);
+  if (v.paused) v.play().catch(() => {});
+  const start = v.buffered.start(0);
+  if (!sb.updating && v.currentTime - start > 20) sb.remove(start, v.currentTime - 5);
+}, 400);
 
 function toggleView() {
   viewOn = !viewOn;
   localStorage.setItem("ugvView", viewOn ? "on" : "off");
-  if (viewOn) startFeed();
-  else { $("feed").removeAttribute("src"); }  // closes the stream
+  if (viewOn) startFeed(); else stopFeed();
   if (st) renderCamera();
 }
 
@@ -273,8 +343,8 @@ function renderDrive() {
 
 function renderCamera() {
   const c = st.cam;
-  const live = c.on && c.status.includes("USB");
-  const flowing = viewOn && live && (c.fps.preview || 0) > 0.5;
+  const live = c.on && c.running && c.status.includes("USB");
+  const flowing = viewOn && live && performance.now() - player.last < 2000 && $("feed").readyState >= 2;
   $("btnView").innerHTML = viewOn ? `🙈 hide live view <kbd>v</kbd>` : `👀 show live view <kbd>v</kbd>`;
   $("btnView").classList.toggle("green", !viewOn);
   $("btnCamOn").classList.toggle("hidden", c.on);
@@ -282,40 +352,44 @@ function renderCamera() {
   // The feed keeps showing its last picture when frames stop: cover it, and say why.
   $("feedEmpty").classList.toggle("hidden", flowing);
   $("feed").classList.toggle("stale", !flowing);
+  const res = c.rec[0] > 1920 ? "4K" : `${c.rec[1]}p`;
+  $("feedRec").classList.toggle("hidden", !st.rec.active || !c.on);
+  $("feedRec").textContent = `● REC ${res}${c.depth_now ? " + depth" : ""}`;
+  $("feedRes").textContent = `${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s`;
+  const dim = (t) => `<span class="dim">${t}</span>`;
   if (!c.on) {
     $("feedEmo").textContent = "😴"; $("feedMsg").textContent = "camera is off";
-    $("feedSub").textContent = "started with --no-camera: “turn camera on” to start it";
-    $("camStatus").innerHTML = `<span class="dim">○ off</span>`;
-    $("fps4k").innerHTML = $("fpsPrev").innerHTML = $("fpsDepth").innerHTML = `<span class="dim">—</span>`;
-    $("camRec").innerHTML = `<span class="dim">no video${st.rec.active ? " (telemetry only)" : ""}</span>`;
-    $("feedRec").classList.add("hidden");
+    $("feedSub").textContent = "started with --no-camera: “turn camera on” to allow it";
+    $("camStatus").innerHTML = dim("○ off");
+    $("fps4k").innerHTML = $("fpsDepth").innerHTML = dim("—");
+    $("fpsView").innerHTML = dim(String(c.viewers));
+    $("camRec").innerHTML = dim(`no video${st.rec.active ? " (telemetry only)" : ""}`);
     return;
   }
   if (!viewOn) {
     $("feedEmo").textContent = "🙈"; $("feedMsg").textContent = "live view hidden";
-    $("feedSub").textContent = live ? (st.rec.active ? "the camera is still recording 4K" : "the camera is still running")
-      + " · press v to show" : "press v to show";
+    $("feedSub").textContent = (st.rec.active ? "the camera is still recording"
+      : c.running ? "someone else is watching, so the camera is running" : "the camera is resting: it only runs to record or be watched")
+      + " · press v to show";
   } else if (!flowing) {
     const err = c.status.startsWith("error");
-    $("feedEmo").textContent = err ? "🤕" : "⏳";
-    $("feedMsg").textContent = err ? "camera crashed, restarting…" : live ? "waiting for frames…" : "starting the camera…";
-    $("feedSub").textContent = err ? c.status.replace(/^error: /, "") : "";
+    $("feedEmo").textContent = player.error ? "😕" : err ? "🤕" : "⏳";
+    $("feedMsg").textContent = player.error ? "can't play the live view" : err ? "camera crashed, restarting…"
+      : live ? "waiting for the first keyframe…" : "waking the camera…";
+    $("feedSub").textContent = player.error || (err ? c.status.replace(/^error: /, "") : "");
   }
   const cls = c.status.startsWith("error") ? "bad" : live ? "ok" : "warn";
-  $("camStatus").innerHTML = `<span class="${cls}">${live ? "●" : "○"} ${esc(c.status)}</span>`;
-  const f = (v) => v == null ? `<span class="dim">—</span>` :
-    `<span class="${v >= 0.8 * c.target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
-  $("fps4k").innerHTML = f(c.fps["4k"]);
-  $("fpsDepth").innerHTML = !c.depth ? `<span class="dim">off</span>` : c.fps.depth == null
-    ? `<span class="dim">—</span>`
-    : `<span class="${c.fps.depth >= 0.8 * c.depth_fps ? "ok" : "warn"}">${c.fps.depth.toFixed(1)} fps</span>`;
-  $("fpsPrev").innerHTML = viewOn ? f(c.fps.preview) : `<span class="dim">hidden</span>`;
+  $("camStatus").innerHTML = c.running || c.status.startsWith("error")
+    ? `<span class="${cls}">${live ? "●" : "○"} ${esc(c.status)}</span>`
+    : dim("○ resting (not needed: nobody watching or recording)");
+  const f = (v, target) => v == null ? dim("—") :
+    `<span class="${v >= 0.8 * target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
+  $("fps4k").innerHTML = f(c.fps.video, c.target);
+  $("fpsDepth").innerHTML = !c.depth ? dim("off") : c.depth_now ? f(c.fps.depth, c.depth_fps) : dim("when recording");
+  $("fpsView").innerHTML = `${c.viewers}`;
   $("camRec").innerHTML = st.rec.active
-    ? `<span class="bad">saving ${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s</span>`
-    : `<span class="dim">idle (live only)</span>`;
-  $("feedRes").textContent = `view ${c.prev[0]}×${c.prev[1]} · rec ${c.rec[0]}×${c.rec[1]}`;
-  $("feedRec").classList.toggle("hidden", !st.rec.active);
-  $("feedRec").textContent = `● REC ${c.rec[0] > 1920 ? "4K" : c.rec[1] + "p"}${c.depth ? " + depth" : ""}`;
+    ? `<span class="bad">saving ${res} H.264${c.depth_now ? " + depth" : ""}</span>`
+    : dim(c.running ? "live only (not saved)" : "–");
 }
 
 function renderRecording() {
@@ -428,12 +502,12 @@ const sizeLabel = ([w, h]) => `${w}×${h}` + ({ 2160: " (4K)", 1080: " (1080p)",
 
 function fillSettings() {
   const s = st.settings, v = s.v;
-  for (const [name, list] of [["record_size", s.rec_sizes], ["preview_size", s.prev_sizes]]) {
+  for (const [name, list] of [["record_size", s.rec_sizes]]) {
     form[name].innerHTML = list.map((z) => `<option value="${z.join("x")}">${sizeLabel(z)}</option>`).join("");
     form[name].value = v[name].join("x");
   }
   form.depth.checked = v.depth;
-  for (const k of ["depth_fps", "fps", "preview_quality", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
     form[k].value = v[k];
   form.cam_on.checked = !v.no_camera;
   form.record.checked = v.record;
@@ -447,7 +521,6 @@ function readSettings() {
   const num = (k) => Number(form[k].value);
   return {
     fps: num("fps"), record_size: form.record_size.value.split("x").map(Number),
-    preview_size: form.preview_size.value.split("x").map(Number), preview_quality: num("preview_quality"),
     bitrate: num("bitrate"), depth: form.depth.checked, depth_fps: num("depth_fps"), speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,

@@ -39,7 +39,7 @@
     <section class="panel cam" style="--c: var(--lavender)">
       <h2><span class="emo">📷</span> Camera</h2>
       <div class="feed">
-        <img id="feed" alt="">
+        <video id="feed" muted autoplay playsinline disablepictureinpicture></video>
         <div id="feedEmpty" class="feed-empty"><span id="feedEmo">📷</span><b id="feedMsg">no camera feed yet</b>
           <small id="feedSub"></small></div>
         <div class="feed-tags">
@@ -50,7 +50,7 @@
       <div class="row"><span class="k">status</span><span id="camStatus" class="v">–</span></div>
       <div class="row fpsrow">
         <span class="k">video</span><span id="fps4k" class="v num">—</span>
-        <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
+        <span class="k">watching</span><span id="fpsView" class="v num">—</span>
         <span class="k">depth</span><span id="fpsDepth" class="v num">—</span>
         <span class="k">record</span><span id="camRec" class="v dim">–</span>
       </div>
@@ -149,12 +149,9 @@
       <form id="settings" autocomplete="off" novalidate>
         <div class="sgroup">📷 camera <small>(applying restarts it)</small></div>
         <label>max fps <span><input name="fps" type="number" min="1" step="1"> <small id="fpsMax"></small></span></label>
-        <label>record <select name="record_size"></select></label>
-        <label>live view <select name="preview_size"></select></label>
-        <label>view quality <span><input name="preview_quality" type="range" min="30" max="95" step="5">
-          <small data-show="preview_quality"></small></span></label>
+        <label>resolution <select name="record_size"></select></label>
         <label>bitrate <span><input name="bitrate" type="number" min="2000" max="50000" step="1000"> <small>kbit/s</small></span></label>
-        <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour)</label>
+        <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour; runs only while recording)</label>
         <label>depth fps <span><input name="depth_fps" type="number" min="1" max="30" step="1"> <small>max 30</small></span></label>
         <div class="sgroup">🕹️ driving</div>
         <label>speed <span><input name="speed" type="range" min="0.05" max="1" step="0.05">

@@ -4,3 +4,4 @@ numpy
 opencv-python
 pyserial
 aiohttp       # teleop_web.py
+av            # teleop_web.py: live view (repackages the H.264, no re-encoding)

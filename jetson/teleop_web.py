@@ -7,14 +7,19 @@
 Same panels and keys as the terminal version, plus the live colour feed. Browsers report real key presses and
 releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or SSH in between.
 
-Camera: the OAK's colour sensor runs two outputs at once, and the OAK's own hardware encoders do all the video work:
-  - 4K (3840x2160) -> H.264 encoder -> written as is into the .rrd recording
-  - 1080p          -> JPEG encoder  -> passed on to the browser
-The Jetson never decodes or re-encodes a frame. Every browser only ever gets the newest JPEG, so a slow link drops
-frames instead of queueing them, and the recording runs on its own thread: neither can hold up the other or driving.
+Camera: as little work for the OAK as possible, because every extra job costs it power (and on a weak USB port,
+too much makes it brown out and crash):
+  - nobody watching and not recording: the camera isn't running at all;
+  - watching: one output, 4K, into the OAK's H.264 encoder. The Jetson repackages those frames for the browser
+    (no decoding or re-encoding), and the browser decodes them;
+  - recording: the same H.264 stream, written as is into the .rrd, plus stereo depth.
+A slow browser skips ahead to the next keyframe instead of queueing, and the recording runs on its own thread:
+neither can hold up the other or driving.
 
 A recording (`r`) holds, on one wall-clock timeline "time":
   camera/rgb      4K H.264 video (rr.VideoStream)
+  depth/image     stereo depth, 640x360 16-bit mm, aligned to the colour camera (pinhole on depth, for 3D)
+  calibration     the OAK's calibration
   rover/*         drive command, motor target / duty / current, IMU, battery, arm state (as in teleop.py)
   world/rover     orientation from the board's BNO055
   log             board log, acks, key presses, markers
@@ -22,6 +27,7 @@ A recording (`r`) holds, on one wall-clock timeline "time":
 import argparse
 import asyncio
 import collections
+import io
 import json
 import os
 import queue
@@ -48,8 +54,7 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
 REC_SIZES = [[3840, 2160], [1920, 1080], [1280, 720]]
-PREV_SIZES = [[1920, 1080], [1280, 720], [960, 540], [640, 360]]
-CAMERA_KEYS = ("fps", "record_size", "preview_size", "preview_quality", "bitrate", "depth", "depth_fps")
+CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps")
 
 
 def max_fps(record_size) -> int:
@@ -85,8 +90,6 @@ def _folder(v):
 EDITABLE = {
     "fps": _num(float, 1, 60),
     "record_size": _size(REC_SIZES),
-    "preview_size": _size(PREV_SIZES),
-    "preview_quality": _num(int, 30, 95),
     "bitrate": _num(int, 2000, 50000),
     "depth": bool,
     "depth_fps": _num(float, 1, 30),
@@ -176,49 +179,198 @@ def layout() -> rrb.Blueprint:
 
 # --------------------------------------------------------------------------------------------- camera
 
-class Preview:
-    """The newest preview JPEG, handed from the camera thread to the web server's event loop."""
+class Live:
+    """The live view, made from the recording's own H.264 stream: no second resolution, no JPEG encoder on the OAK.
+
+    The H.264 frames are repackaged (not decoded or re-encoded) as fragmented MP4, one frame per fragment, and sent
+    over a WebSocket. The browser plays it with Media Source Extensions and its own video decoder. A browser that
+    falls behind skips ahead to the next keyframe (one a second), so it never builds a backlog."""
+
+    GRACE = 10.0     # s the camera keeps running after the last viewer leaves (a page reload shouldn't reboot it)
+    BACKLOG = 24     # fragments a slow browser may be behind before it skips to the next keyframe
+
+    def __init__(self, log):
+        self.log = log
+        self.loop = None
+        self.clients = set()
+        self.idle_since = 0.0
+        self.mux = None      # (container, sink), built at the first keyframe of each camera session
+        self.init = None     # {"codec", "w", "h"} and the init segment (ftyp+moov)
+        self.init_seg = b""
+        self.t0 = None
+        self.last_pts = -1
+        self.buf = b""
+        self.frag = []
+        self.frag_key = False
+        self.key_queue = collections.deque()  # keyframe flags of frames muxed but not yet out as fragments
+        self.warned = False
+
+    def bind(self, loop) -> None:
+        self.loop = loop
+
+    def wanted(self) -> bool:
+        return bool(self.clients) or time.monotonic() - self.idle_since < self.GRACE
+
+    # ---- camera thread
+
+    def reset(self) -> None:
+        """A new camera session (or nobody watching): the next viewer gets a fresh init segment and keyframe."""
+        if self.mux is not None:
+            try:
+                self.mux[0].close()
+            except Exception:
+                pass
+        self.mux, self.t0, self.last_pts, self.buf, self.frag = None, None, -1, b"", []
+
+    def feed(self, data: bytes, keyframe: bool, t: float, size) -> None:
+        if not self.clients:
+            if self.mux is not None:
+                self.reset()
+            return
+        if self.mux is None:
+            if not keyframe:
+                return
+            if not self._open(data, size):
+                return
+            self.t0 = t
+        import av
+        container, stream = self.mux
+        pts = int(round((t - self.t0) * 90000))
+        pts = max(pts, self.last_pts + 1)
+        self.last_pts = pts
+        pkt = av.Packet(data)
+        pkt.stream, pkt.pts, pkt.dts, pkt.time_base, pkt.is_keyframe = stream, pts, pts, stream.time_base, keyframe
+        self.key_queue.append(keyframe)
+        try:
+            container.mux(pkt)
+        except Exception as e:
+            self.log(f"Live view: {e}", "w")
+            self.reset()
+
+    def _open(self, data: bytes, size) -> bool:
+        try:
+            import av
+        except ImportError:
+            if not self.warned:
+                self.warned = True
+                self.log("Live view needs PyAV: pip install av", "e")
+            return False
+        from fractions import Fraction
+        nals = [n for n in re.split(b"\x00\x00\x01", data) if n]
+        sps = [n.rstrip(b"\x00") for n in nals if n[0] & 0x1F == 7]
+        pps = [n.rstrip(b"\x00") for n in nals if n[0] & 0x1F == 8]
+        if not sps or not pps:
+            return False  # a keyframe without its parameter sets: wait for the next one
+        codec = "avc1." + sps[0][1:4].hex()
+        live = self
+
+        class Sink(io.RawIOBase):
+            def writable(self):
+                return True
+
+            def write(self, b):
+                live._out(bytes(b))
+                return len(b)
+
+        self.buf, self.frag, self.init_seg, self.key_queue = b"", [], b"", collections.deque()
+        self.init = {"codec": codec, "w": size[0], "h": size[1]}
+        container = av.open(Sink(), "w", format="mp4",
+                            options={"movflags": "empty_moov+default_base_moof+frag_every_frame+skip_trailer"})
+        stream = container.add_stream("h264", rate=24)
+        stream.width, stream.height = size
+        stream.time_base = Fraction(1, 90000)
+        stream.codec_context.extradata = b"".join(b"\x00\x00\x00\x01" + n for n in sps[:1] + pps[:1])
+        self.mux = (container, stream)
+        self.t0 = None
+        return True
+
+    def _out(self, b: bytes) -> None:
+        """Muxer output: split it into top-level MP4 boxes, and hand on the init segment and each fragment."""
+        self.buf += b
+        while len(self.buf) >= 8:
+            n = int.from_bytes(self.buf[:4], "big")
+            if n < 8 or len(self.buf) < n:
+                break
+            box, kind, self.buf = self.buf[:n], self.buf[4:8], self.buf[n:]
+            if kind in (b"ftyp", b"moov"):
+                self.init_seg += box
+                if kind == b"moov":
+                    self._publish("init", dict(self.init), self.init_seg)
+            elif kind == b"moof":
+                self.frag = [box]
+            elif kind == b"mdat" and self.frag:
+                key = self.key_queue.popleft() if self.key_queue else False
+                self._publish("frag", key, b"".join(self.frag) + box)
+                self.frag = []
+
+    def _publish(self, kind, info, data) -> None:
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._dispatch, kind, info, data)
+
+    # ---- event loop
+
+    def _dispatch(self, kind, info, data) -> None:
+        for c in list(self.clients):
+            c.offer(kind, info, data, self.BACKLOG)
+
+    def join(self, client) -> None:
+        self.clients.add(client)
+
+    def leave(self, client) -> None:
+        self.clients.discard(client)
+        if not self.clients:
+            self.idle_since = time.monotonic()
+
+
+class LiveClient:
+    """One browser's live view: an init segment, then fragments from a keyframe on."""
 
     def __init__(self):
-        self.loop = None
-        self.jpeg = None
-        self.seq = 0
-        self.event = None
-        self.viewers = 0  # browsers showing the live view; with none, the camera doesn't send previews at all
-
-    def bind(self, loop):
-        self.loop = loop
+        self.pending = collections.deque()
         self.event = asyncio.Event()
+        self.waiting_key = True
+        self.skips = 0
+        self.closed = False
 
-    def publish(self, jpeg: bytes) -> None:  # camera thread
-        if self.loop is not None:
-            self.loop.call_soon_threadsafe(self._set, jpeg)
-
-    def _set(self, jpeg: bytes) -> None:  # event loop
-        self.jpeg = jpeg
-        self.seq += 1
-        ev, self.event = self.event, asyncio.Event()
-        ev.set()  # wakes every client waiting for a newer frame
+    def offer(self, kind, info, data, backlog) -> None:
+        if kind == "init":
+            self.pending.clear()
+            self.pending.append(("init", info, data))
+            self.waiting_key = True
+        else:
+            if self.waiting_key and not info:
+                return
+            if len(self.pending) > backlog:  # this browser is behind: drop the backlog, resume at a keyframe
+                self.pending = collections.deque(m for m in self.pending if m[0] == "init")
+                self.skips += 1
+                if not info:
+                    self.waiting_key = True
+                    self.event.set()
+                    return
+            self.waiting_key = False
+            self.pending.append(("frag", info, data))
+        self.event.set()
 
 
 class Camera:
     """The OAK, run in a child process (oak_camera.py), so a camera crash can never take the page or driving down.
 
-    This side keeps the recording logic: 4K frames go into the .rrd only while recording, starting at a keyframe.
-    If the child fails or dies soon after starting, the next one gets lighter settings (see profiles()).
-    It records whether or not anyone watches; the live view is only produced while a browser shows it.
-    The camera can be restarted from the page, and switched on when started with --no-camera."""
+    It runs only when it's needed, and does only what's needed, because every extra job costs the OAK power:
+      - nobody watching and not recording: the camera isn't running at all;
+      - someone watching: one stream, 4K H.264, which the browser decodes (see Live);
+      - recording: the same stream, written to the .rrd, plus stereo depth.
+    If the child fails or dies soon after starting, the next one gets lighter settings (see profiles())."""
 
     WORKER = os.environ.get("UGV_CAMERA_WORKER", "oak_camera:run")  # tests point this at a software camera
 
-    def __init__(self, args, rec: T.Recorder, log: WebLog, preview: Preview, enabled: bool = True):
-        self.a, self.rec, self.log, self.preview = args, rec, log, preview
+    def __init__(self, args, rec: T.Recorder, log: WebLog, live: Live, enabled: bool = True):
+        self.a, self.rec, self.log, self.live = args, rec, log, live
         self.enabled = enabled
-        self.status = "starting" if enabled else "off"
+        self.status = "idle" if enabled else "off"
         self.fps = {}
         self.running = True
         self.level = 0            # index into profiles(): how far we have stepped down
-        self.profile = self.profiles()[0]
+        self.profile = None       # what the running camera was started with, or None
         self.proc = None
         self.stop_ev = None
         self.q = None
@@ -226,8 +378,6 @@ class Camera:
         self.restart_req = False
         import multiprocessing as mp
         self.ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
-        self.view_ev = self.ctx.Event()  # set while some browser is watching: the child sends previews only then
-        self.rec_ev = self.ctx.Event()   # set while recording: the child encodes and sends depth only then
         # recording state, only touched by the manager thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
@@ -237,28 +387,37 @@ class Camera:
         rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
         threading.Thread(target=self._manage, daemon=True, name="camera").start()
 
-    # ---- settings ladder
+    # ---- what to run
 
     def profiles(self) -> list:
         """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
         a = self.a
-        rec, prev, fps, q = list(a.record_size), list(a.preview_size), a.fps, a.preview_quality
-        d = dict(depth=a.depth, depth_fps=a.depth_fps)
-        dslow = dict(depth=a.depth, depth_fps=min(a.depth_fps, 10))
-        small = [min(prev[0], 1280), min(prev[1], 720)]
-        out = [dict(rec=rec, prev=prev, fps=fps, q=q, why="as set", **d)]
-        if small != prev:
-            out.append(dict(rec=rec, prev=small, fps=fps, q=min(q, 70), why="720p view", **d))
+        size, fps = list(a.record_size), a.fps
+        out = [dict(size=size, fps=fps, depth_fps=a.depth_fps, depth_ok=True, why="as set")]
         if fps > 15:
-            out.append(dict(rec=rec, prev=small, fps=15, q=min(q, 70), why="720p view, 15 fps", **dslow))
-        if rec[0] > 1920:
-            out.append(dict(rec=[1920, 1080], prev=small, fps=min(fps, 15), q=min(q, 70),
-                            why="1080p recording, 720p view, 15 fps", **dslow))
+            out.append(dict(size=size, fps=15, depth_fps=min(a.depth_fps, 10), depth_ok=True, why="15 fps"))
+        if size[0] > 1920:
+            out.append(dict(size=[1920, 1080], fps=min(fps, 15), depth_fps=min(a.depth_fps, 10), depth_ok=True,
+                            why="1080p, 15 fps"))
         if a.depth:  # last resort: drop the stereo pair, the biggest extra load on the OAK
             last = dict(out[-1])
-            last.update(depth=False, why=last["why"] + ", no depth")
+            last.update(depth_ok=False, why=last["why"] + ", no depth")
             out.append(last)
         return out
+
+    def ladder_step(self) -> dict:
+        ladder = self.profiles()
+        return ladder[min(self.level, len(ladder) - 1)]
+
+    def want(self):
+        """None: camera not needed. Otherwise whether it needs depth (only while recording)."""
+        if not self.enabled:
+            return None
+        if self.rec.active:
+            return bool(self.a.depth and self.ladder_step()["depth_ok"])
+        if self.live.wanted():
+            return False
+        return None
 
     # ---- control (from the web page)
 
@@ -268,9 +427,7 @@ class Camera:
         self.enabled = on
         if on:
             self.level = 0
-            self.log("Camera on")
-        else:
-            self.log("Camera off")
+        self.log("Camera allowed" if on else "Camera off")
         self.wake.set()
 
     def restart(self) -> None:
@@ -283,21 +440,22 @@ class Camera:
 
     # ---- the child process
 
-    def _spawn(self) -> None:
+    def _spawn(self, depth: bool) -> None:
         import importlib
 
-        ctx = self.ctx
         mod, fn = self.WORKER.split(":")
         target = getattr(importlib.import_module(mod), fn)
-        ladder = self.profiles()
-        self.profile = ladder[min(self.level, len(ladder) - 1)]
-        self.q = ctx.Queue(maxsize=64)
-        self.stop_ev = ctx.Event()
-        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev, self.view_ev, self.rec_ev),
-                                daemon=True, name="oak-camera")
+        step = self.ladder_step()
+        self.profile = dict(rec=step["size"], fps=step["fps"], depth=depth, depth_fps=step["depth_fps"],
+                            why=step["why"])
+        self.q = self.ctx.Queue(maxsize=64)
+        self.stop_ev = self.ctx.Event()
+        self.proc = self.ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
+                                     daemon=True, name="oak-camera")
         self.proc.start()
         self.status = "starting…"
         self.wait_key = True  # a new encoder: its frames can't follow the old one's, so start at its keyframe
+        self.live.reset()
 
     def _kill(self) -> None:
         proc, self.proc = self.proc, None
@@ -314,6 +472,7 @@ class Camera:
         if proc.is_alive():
             proc.kill()
         self.fps = {}
+        self.profile = None
 
     def _drain(self) -> None:
         try:
@@ -324,23 +483,21 @@ class Camera:
 
     def _manage(self) -> None:
         while self.running:
-            if not self.enabled:
-                if self.proc is not None:
-                    self._kill()
-                self.status = "off"
-                self.wake.wait(0.5)
+            want = self.want()
+            if want is None:
+                self.status = "idle" if self.enabled else "off"
+                self.wake.wait(0.2)
                 self.wake.clear()
                 continue
             self.restart_req = False
-            self._spawn()
-            started, frames, err = time.monotonic(), 0, None
-            while self.running and self.enabled and not self.restart_req:
-                if (self.preview.viewers > 0) != self.view_ev.is_set():
-                    (self.view_ev.set if self.preview.viewers > 0 else self.view_ev.clear)()
-                if self.rec.active != self.rec_ev.is_set():
-                    (self.rec_ev.set if self.rec.active else self.rec_ev.clear)()
+            self._spawn(want)
+            started, frames, err, planned = time.monotonic(), 0, None, False
+            while True:
+                if not self.running or self.restart_req or self.want() != want:
+                    planned = True  # no longer needed, needed differently (depth), or restarted from the page
+                    break
                 try:
-                    msg = self.q.get(timeout=0.5)
+                    msg = self.q.get(timeout=0.2)
                 except queue.Empty:
                     if not self.proc.is_alive():
                         break
@@ -349,8 +506,6 @@ class Camera:
                 if kind == "video":
                     frames += 1
                     self.on_video(msg[1], msg[2], msg[3])
-                elif kind == "preview":
-                    self.on_preview(msg[1])
                 elif kind == "depth":
                     self.on_depth(msg[1], msg[2])
                 elif kind == "calib":
@@ -366,7 +521,8 @@ class Camera:
                     break
             proc = self.proc
             self._kill()
-            if not self.running or not self.enabled or self.restart_req:  # switched off or restarted from the page
+            self.live.reset()
+            if planned:
                 continue
             code = proc.exitcode
             if err:
@@ -384,8 +540,8 @@ class Camera:
                     and self.level < len(ladder) - 1:
                 self.level += 1
                 nxt = ladder[self.level]
-                self.log(f"Camera: trying lighter settings ({nxt['why']}): record {nxt['rec'][0]}x{nxt['rec'][1]}, "
-                         f"view {nxt['prev'][0]}x{nxt['prev'][1]}, {nxt['fps']:g} fps", "w")
+                self.log(f"Camera: trying lighter settings ({nxt['why']}): {nxt['size'][0]}x{nxt['size'][1]}, "
+                         f"{nxt['fps']:g} fps", "w")
             self.wake.wait(3)  # give the OAK time to reboot
             self.wake.clear()
         self._kill()
@@ -398,7 +554,8 @@ class Camera:
     # ---- frames
 
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
-        """One encoded 4K frame. Written only while recording, starting at a keyframe."""
+        """One encoded frame: to the live view if anyone watches, and to the .rrd while recording."""
+        self.live.feed(data, keyframe, t, self.profile["rec"] if self.profile else self.a.record_size)
         if not self.rec.active:
             self.video_path = None
             return
@@ -428,9 +585,6 @@ class Camera:
                                                 camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.3))
         if calib_json:
             self.rec.set_static("calibration", rr.TextDocument(calib_json, media_type="text/plain"))
-
-    def on_preview(self, jpeg: bytes) -> None:
-        self.preview.publish(jpeg)
 
 
 # --------------------------------------------------------------------------------------------- driving
@@ -537,9 +691,9 @@ class Drive:
 # --------------------------------------------------------------------------------------------- web server
 
 class App:
-    def __init__(self, args, rover, drive, cam, rec, log, preview):
-        self.a, self.rover, self.drive, self.cam, self.rec, self.log, self.preview = \
-            args, rover, drive, cam, rec, log, preview
+    def __init__(self, args, rover, drive, cam, rec, log, live):
+        self.a, self.rover, self.drive, self.cam, self.rec, self.log, self.live = \
+            args, rover, drive, cam, rec, log, live
         self.sockets = {}  # ws -> {"id", "log_seq"}
         self.next_id = 0
         self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
@@ -570,10 +724,12 @@ class App:
                 "on": self.cam.enabled, "status": self.cam.status, "fps": {k: round(v, 1) for k, v in self.cam.fps.items()},
                 "target": (self.cam.profile or {}).get("fps", self.a.fps),
                 "rec": (self.cam.profile or {}).get("rec", self.a.record_size),
-                "prev": (self.cam.profile or {}).get("prev", self.a.preview_size),
                 "kbps": self.a.bitrate,
-                "depth": (self.cam.profile or {}).get("depth", self.a.depth),
-                "depth_fps": (self.cam.profile or {}).get("depth_fps", self.a.depth_fps)},
+                "running": self.cam.profile is not None,
+                "depth": self.a.depth,                                    # recorded with depth
+                "depth_now": bool((self.cam.profile or {}).get("depth")),  # stereo running right now
+                "depth_fps": (self.cam.profile or {}).get("depth_fps", self.a.depth_fps),
+                "viewers": len(self.live.clients)},
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
                     "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
@@ -582,7 +738,7 @@ class App:
             "clients": len(self.sockets),
             "settings": {"v": {k: getattr(self.a, k) for k in EDITABLE}, "seq": self.settings_seq,
                          "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
-                         "rec_sizes": REC_SIZES, "prev_sizes": PREV_SIZES},
+                         "rec_sizes": REC_SIZES},
         }
 
     async def broadcast(self):
@@ -644,11 +800,11 @@ class App:
         self.settings_seq += 1
         saved = self.save()
         cam_changed = [k for k in CAMERA_KEYS if k in changed]
-        if cam_changed and self.cam.enabled:
+        if cam_changed and self.cam.profile is not None:
             self.cam.restart()  # new settings, from the top of the fallback ladder
         text = ("nothing changed" if not changed else "changed " + ", ".join(k.replace("_", " ") for k in changed))
         text += f" · saved to {self.a.settings}" if saved else " · NOT saved (see the log)"
-        if cam_changed and self.cam.enabled:
+        if cam_changed and self.cam.profile is not None:
             text += " · camera restarting"
         if changed:
             self.log("Settings: " + text)
@@ -723,28 +879,36 @@ class App:
             self.log(f"Browser disconnected ({request.remote})")
         return ws
 
-    async def video(self, request):
-        """multipart MJPEG: each client gets the newest frame whenever it's ready for one, never a backlog."""
-        resp = web.StreamResponse(headers={
-            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
-            "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-        await resp.prepare(request)
-        seen = -1
-        self.preview.viewers += 1
+    async def live_ws(self, request):
+        """The live view: a WebSocket of fragmented MP4 (see Live). Watching is what starts the camera."""
+        ws = web.WebSocketResponse(heartbeat=5, max_msg_size=0)
+        await ws.prepare(request)
+        client = LiveClient()
+        self.live.join(client)
+        self.cam.wake.set()
+
+        async def reader():  # notices the browser closing straight away (and answers its pings)
+            async for _ in ws:
+                pass
+            client.closed = True
+            client.event.set()
+
+        rt = asyncio.create_task(reader())
         try:
-            while True:
-                pv = self.preview
-                if pv.jpeg is None or pv.seq == seen:
-                    await pv.event.wait()
-                    continue
-                seen, jpeg = pv.seq, pv.jpeg
-                await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                 + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+            while not client.closed:
+                await client.event.wait()
+                client.event.clear()
+                while client.pending and not client.closed:
+                    kind, info, data = client.pending.popleft()
+                    if kind == "init":
+                        await ws.send_str(json.dumps({"t": "init", **info}))
+                    await ws.send_bytes(data)
         except (ConnectionError, asyncio.CancelledError):  # the browser left (or hid its view)
             pass
         finally:
-            self.preview.viewers -= 1
-        return resp
+            rt.cancel()
+            self.live.leave(client)
+        return ws
 
     # ---- recordings: list and download
 
@@ -814,14 +978,11 @@ def main() -> None:
     ap.add_argument("--no-camera", action="store_true", help="start with the camera off (it can be turned on from the page)")
     ap.add_argument("--fps", type=float, default=24, help="camera frame rate (default 24)")
     ap.add_argument("--record-size", type=int, nargs=2, default=[3840, 2160], metavar=("W", "H"),
-                    help="recorded resolution (default 3840 2160; width must be a multiple of 32)")
-    ap.add_argument("--bitrate", type=int, default=20000, help="4K H.264 bitrate, kbit/s (default 20000)")
-    ap.add_argument("--preview-size", type=int, nargs=2, default=[1920, 1080], metavar=("W", "H"),
-                    help="browser feed resolution (default 1920 1080)")
+                    help="camera resolution, recorded and watched (default 3840 2160)")
+    ap.add_argument("--bitrate", type=int, default=20000, help="H.264 bitrate, kbit/s (default 20000); also what the live view needs from the network")
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
-    ap.add_argument("--preview-quality", type=int, default=75, help="browser feed JPEG quality (default 75)")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
@@ -845,13 +1006,13 @@ def main() -> None:
     T.rover_statics(rec)
     rover = T.Rover(args.port, args.baud, args.tel_hz, rec, log)
     drive = Drive(args, rover, rec, log)
-    preview = Preview()
-    cam = make_camera(args, rec, log, preview, enabled=not args.no_camera)
-    app_state = App(args, rover, drive, cam, rec, log, preview)
+    live = Live(log)
+    cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
+    app_state = App(args, rover, drive, cam, rec, log, live)
 
     async def on_startup(app):
         loop = asyncio.get_running_loop()
-        preview.bind(loop)
+        live.bind(loop)
 
         def hangup():  # an SSH drop: shut down as cleanly as Ctrl+C (rover stopped, files closed)
             raise web.GracefulExit()
@@ -873,7 +1034,7 @@ def main() -> None:
     app = web.Application()
     app.router.add_get("/", app_state.index)
     app.router.add_get("/ws", app_state.ws)
-    app.router.add_get("/video.mjpg", app_state.video)
+    app.router.add_get("/live", app_state.live_ws)
     app.router.add_get("/api/recordings", app_state.api_recordings)
     app.router.add_get("/recordings/{name}", app_state.download)
     app.router.add_static("/static/", WEB)
@@ -908,8 +1069,8 @@ def local_ips() -> list:
     return seen
 
 
-def make_camera(args, rec, log, preview, enabled=True):
-    return Camera(args, rec, log, preview, enabled)
+def make_camera(args, rec, log, live, enabled=True):
+    return Camera(args, rec, log, live, enabled)
 
 
 if __name__ == "__main__":

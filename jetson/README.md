@@ -31,11 +31,23 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
 - **Smooth driving.** Browsers report real key presses and releases, so the rover drives exactly while a key is
   down. You can hold `w`+`a` / `w`+`d` to drive in an arc. The on-screen pad works by touch too. If a tab is
   closed, hidden or loses its connection, its keys are released within 0.5 s.
-- **1080p to watch, 4K to keep.** The OAK's colour camera runs two outputs, and the OAK's own encoders do the video
-  work. 3840x2160 goes to its H.264 encoder and is saved as is. 1920x1080 goes to its JPEG encoder and is sent to
-  the browser. The Jetson never decodes or re-encodes a frame.
-- **Nothing waits on anything else.** Each browser only ever gets the newest frame, so a slow Wi-Fi link shows
-  fewer frames instead of falling behind. The recording is written on its own thread, and drive commands go out on
+- **The camera only works when it has to**, because every job costs the OAK power, and on a weak port too much
+  makes it brown out and crash:
+
+  | situation | what the OAK does |
+  |---|---|
+  | nobody watching, not recording | nothing: the camera isn't running (it stops 10 s after the last viewer leaves) |
+  | someone watching | one output, 4K, into one H.264 encoder |
+  | recording | the same 4K H.264 stream, plus stereo depth |
+
+  There's no second resolution and no JPEG encoder. The browser plays the **same 4K H.264 frames** that get
+  recorded: the Jetson repackages them as fragmented MP4 (no decoding or re-encoding, needs `pip install av`), and
+  the browser decodes them itself (Media Source Extensions: Chrome, Edge, Firefox, Safari, iPhone on iOS 17.1+).
+  Starting or stopping a recording restarts the camera to add or drop depth, so the view pauses for a few seconds
+  and the video in the recording starts at the first keyframe after that.
+- **Nothing waits on anything else.** A browser on a slow link skips ahead to the next keyframe (one a second)
+  instead of falling behind. The live view needs about the bitrate (20 Mbit/s by default) from the network; lower
+  it in Settings for a weak Wi-Fi link. The recording is written on its own thread, and drive commands go out on
   another.
 - **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK), stereo
   depth, and all the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
@@ -43,46 +55,46 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.
 - **Hide the live view** with `v` (or the button under the feed). That only stops the stream to *your* browser
-  (remembered across reloads): the camera keeps running and keeps recording 4K. When no browser is watching, the
-  camera process doesn't send previews at all, which saves the Jetson's CPU.
+  (remembered across reloads). A recording carries on as before. If nobody else is watching and nothing is
+  recording, the camera rests.
 - **Restart camera** starts the OAK again with the full settings. When frames stop, the feed is greyed out and says
   why (starting, or crashed and restarting). With `--no-camera` the camera starts off, and *turn camera on* starts it.
 - **The OAK runs in its own process** (`oak_camera.py`). When the OAK crashes, depthai can abort the whole Python
   process ("Failed to boot device!", `terminate called…`, core dumped). Now only the camera process dies, and
   the web page, driving and the recording carry on. The camera is started again 3 s later.
 - **If the OAK keeps crashing** (X_LINK_ERROR, "Device … has crashed", an abort), it's restarted with lighter
-  settings, one step at a time, and the Log says which: a 720p view, then 15 fps, then a 1080p recording. If the
+  settings, one step at a time, and the Log says which: 15 fps, then 1080p, then no depth. If the
   camera connects but sends nothing for 4 s, it's restarted as well. A recording keeps going through a camera
   restart, and its video resumes at the next keyframe.
 - **Depth.** A recording also has stereo depth: 640x360 16-bit millimetres, aligned to the colour camera
   (`depth/image`, lossless PNG), with its pinhole (`depth`, so the Rerun viewer shows it in 3D) and the OAK's full
-  calibration (`calibration`). The default is 15 fps, about 3 MB/s on top of the video. It's only encoded while
+  calibration (`calibration`). The default is 15 fps, about 3 MB/s on top of the video. The stereo cameras only run while
   recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
   drops depth.
-- **Settings panel.** Max fps, recording and live view size, view quality, bitrate, depth and depth fps, speed,
+- **Settings panel.** Max fps, resolution, bitrate, depth and depth fps, speed,
   turn scale, command rate, key timeout, telemetry rate, whether the camera is on and recording starts at launch,
   and the recordings folder. *Save & apply* checks the values, applies them now (camera settings restart the
   camera), and saves them to `jetson/settings.json`. The next start uses that file as its defaults. A flag on the
   command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
   keys are saved too. The OAK does at most 30 fps at 4K and 60 fps at 1080p and below.
-- Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
-  `--bitrate 20000` (kbit/s), `--fps 24`, `--depth-fps 15`, `--no-depth`, `--http-port 8000`.
+- Options: `--record-size 3840 2160`, `--bitrate 20000` (kbit/s), `--fps 24`, `--depth-fps 15`, `--no-depth`,
+  `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
   (`sudo ufw allow 8000/tcp` if `sudo ufw status` says active).
 - **Crashes again and again? It's almost always power.** The log line `Camera: OAK-D-LITE USB HIGH` means USB 2,
-  and a USB 2 port gives only 500 mA. The OAK draws more than that when its camera and both encoders run, browns
+  and a USB 2 port gives only 500 mA. The OAK can draw more than that when its camera, encoder and stereo run, browns
   out and resets: that is the "has crashed" / X_LINK_ERROR. Plug it into a **USB 3 (blue) port**, which should
   then say `USB SUPER`, or use a powered USB hub or a Y-cable with extra power. A short, good USB 3 cable helps
   too.
 
-Tested on a Mac with a simulated board and a software camera. That camera made real 4K H.264 and 1080p JPEG at
-24 fps and fed them through the same code as the OAK. Results, while recording 4K and driving from a headless
-browser, with a second very slow client also watching: the feed showed 24 fps, the recording kept every frame,
-and drive commands went out every 50 ms (worst gap 60 ms). The camera process was also made to abort, as depthai
-does: the page and driving carried on, the camera came back by itself, and a recording made across camera
-restarts and an off/on verified clean. The OAK pipeline itself is not yet tested on hardware.
+Tested on a Mac with a simulated board and a software camera that made real 4K H.264 (and depth) at 24 fps through
+the same code as the OAK, watched in WebKit. Results: the camera stayed off until the page was opened, and stopped
+10 s after the view was hidden. The 4K live view played about 0.2 s behind. Depth ran only while recording, and the
+recording verified clean. A very slow viewer skipped to keyframes without the server buffering anything. Drive
+commands went out every 50 ms. When the camera process was made to abort (as depthai does), the page and driving
+carried on. The OAK pipeline itself is not yet tested on hardware.
 
 ## Setup (once, on the Jetson)
 
