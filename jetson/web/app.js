@@ -80,7 +80,7 @@ document.addEventListener("keydown", (e) => {
     case "l": cmd("latch"); break;
     case "r": cmd("rec"); break;
     case "m": cmd("marker"); break;
-    case "v": cmd("camera", st && st.cam && st.cam.on ? "off" : "on"); break;
+    case "v": toggleView(); break;
     case "-": case "_": cmd("speed", speed - 0.05); break;
     case "=": case "+": cmd("speed", speed + 0.05); break;
     default:
@@ -110,7 +110,8 @@ $("btnStop").onclick = () => { releaseAll(); cmd("stop"); };
 $("btnEstop").onclick = () => { releaseAll(); cmd("estop"); };
 $("btnRec").onclick = () => cmd("rec");
 $("btnMark").onclick = () => cmd("marker");
-$("btnCam").onclick = () => cmd("camera", st && st.cam && st.cam.on ? "off" : "on");
+$("btnView").onclick = () => toggleView();
+$("btnCamOn").onclick = () => cmd("camera", "on");
 $("btnCamRestart").onclick = () => cmd("camera", "restart");
 for (const b of document.querySelectorAll("button")) b.addEventListener("keydown", (e) => {
   if (e.key === " " || e.key === "Enter") e.preventDefault(); // space is stop, not "click the focused button"
@@ -118,10 +119,21 @@ for (const b of document.querySelectorAll("button")) b.addEventListener("keydown
 
 // ------------------------------------------------------------------ camera feed
 
+// Hiding the live view only stops this browser's stream; the camera keeps running and recording.
+let viewOn = localStorage.getItem("ugvView") !== "off";
+
 function startFeed() {
   const img = $("feed");
-  img.onerror = () => setTimeout(startFeed, 2000);
-  img.src = `/video.mjpg?t=${Date.now()}`; // a fresh connection after every reconnect
+  img.onerror = () => { if (viewOn) setTimeout(startFeed, 2000); };
+  if (viewOn) img.src = `/video.mjpg?t=${Date.now()}`; // a fresh connection after every reconnect
+}
+
+function toggleView() {
+  viewOn = !viewOn;
+  localStorage.setItem("ugvView", viewOn ? "on" : "off");
+  if (viewOn) startFeed();
+  else { $("feed").removeAttribute("src"); }  // closes the stream
+  if (st) renderCamera();
 }
 
 // ------------------------------------------------------------------ rendering
@@ -257,23 +269,28 @@ function renderDrive() {
 function renderCamera() {
   const c = st.cam;
   const live = c.on && c.status.includes("USB");
-  const flowing = live && (c.fps.preview || 0) > 0.5;
-  const camBtn = $("btnCam");
-  camBtn.innerHTML = c.on ? `📷 camera off <kbd>v</kbd>` : `📷 camera on <kbd>v</kbd>`;
-  camBtn.classList.toggle("green", !c.on);
+  const flowing = viewOn && live && (c.fps.preview || 0) > 0.5;
+  $("btnView").innerHTML = viewOn ? `🙈 hide live view <kbd>v</kbd>` : `👀 show live view <kbd>v</kbd>`;
+  $("btnView").classList.toggle("green", !viewOn);
+  $("btnCamOn").classList.toggle("hidden", c.on);
+  $("btnCamRestart").classList.toggle("hidden", !c.on);
   // The feed keeps showing its last picture when frames stop: cover it, and say why.
   $("feedEmpty").classList.toggle("hidden", flowing);
   $("feed").classList.toggle("stale", !flowing);
   if (!c.on) {
     $("feedEmo").textContent = "😴"; $("feedMsg").textContent = "camera is off";
-    $("feedSub").textContent = "press v or “camera on” to wake it";
+    $("feedSub").textContent = "started with --no-camera: “turn camera on” to start it";
     $("camStatus").innerHTML = `<span class="dim">○ off</span>`;
     $("fps4k").innerHTML = $("fpsPrev").innerHTML = `<span class="dim">—</span>`;
     $("camRec").innerHTML = `<span class="dim">no video${st.rec.active ? " (telemetry only)" : ""}</span>`;
     $("feedRec").classList.add("hidden");
     return;
   }
-  if (!flowing) {
+  if (!viewOn) {
+    $("feedEmo").textContent = "🙈"; $("feedMsg").textContent = "live view hidden";
+    $("feedSub").textContent = live ? (st.rec.active ? "the camera is still recording 4K" : "the camera is still running")
+      + " · press v to show" : "press v to show";
+  } else if (!flowing) {
     const err = c.status.startsWith("error");
     $("feedEmo").textContent = err ? "🤕" : "⏳";
     $("feedMsg").textContent = err ? "camera crashed, restarting…" : live ? "waiting for frames…" : "starting the camera…";
@@ -284,7 +301,7 @@ function renderCamera() {
   const f = (v) => v == null ? `<span class="dim">—</span>` :
     `<span class="${v >= 0.8 * c.target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
   $("fps4k").innerHTML = f(c.fps["4k"]);
-  $("fpsPrev").innerHTML = f(c.fps.preview);
+  $("fpsPrev").innerHTML = viewOn ? f(c.fps.preview) : `<span class="dim">hidden</span>`;
   $("camRec").innerHTML = st.rec.active
     ? `<span class="bad">saving ${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s</span>`
     : `<span class="dim">idle (live only)</span>`;

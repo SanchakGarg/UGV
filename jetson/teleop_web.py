@@ -93,6 +93,7 @@ class Preview:
         self.jpeg = None
         self.seq = 0
         self.event = None
+        self.viewers = 0  # browsers showing the live view; with none, the camera doesn't send previews at all
 
     def bind(self, loop):
         self.loop = loop
@@ -114,7 +115,8 @@ class Camera:
 
     This side keeps the recording logic: 4K frames go into the .rrd only while recording, starting at a keyframe.
     If the child fails or dies soon after starting, the next one gets lighter settings (see profiles()).
-    The camera can be switched off and on, or restarted, from the page."""
+    It records whether or not anyone watches; the live view is only produced while a browser shows it.
+    The camera can be restarted from the page, and switched on when started with --no-camera."""
 
     WORKER = os.environ.get("UGV_CAMERA_WORKER", "oak_camera:run")  # tests point this at a software camera
 
@@ -130,6 +132,9 @@ class Camera:
         self.stop_ev = None
         self.q = None
         self.wake = threading.Event()
+        import multiprocessing as mp
+        self.ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
+        self.view_ev = self.ctx.Event()  # set while some browser is watching: the child sends previews only then
         # recording state, only touched by the manager thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
@@ -178,16 +183,15 @@ class Camera:
 
     def _spawn(self) -> None:
         import importlib
-        import multiprocessing as mp
 
-        ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
+        ctx = self.ctx
         mod, fn = self.WORKER.split(":")
         target = getattr(importlib.import_module(mod), fn)
         ladder = self.profiles()
         self.profile = ladder[min(self.level, len(ladder) - 1)]
         self.q = ctx.Queue(maxsize=64)
         self.stop_ev = ctx.Event()
-        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
+        self.proc = ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev, self.view_ev),
                                 daemon=True, name="oak-camera")
         self.proc.start()
         self.status = "starting…"
@@ -228,6 +232,8 @@ class Camera:
             self._spawn()
             started, frames, err = time.monotonic(), 0, None
             while self.running and self.enabled and self.proc is not None:
+                if (self.preview.viewers > 0) != self.view_ev.is_set():
+                    (self.view_ev.set if self.preview.viewers > 0 else self.view_ev.clear)()
                 try:
                     msg = self.q.get(timeout=0.5)
                 except queue.Empty:
@@ -534,6 +540,7 @@ class App:
             "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         await resp.prepare(request)
         seen = -1
+        self.preview.viewers += 1
         try:
             while True:
                 pv = self.preview
@@ -543,8 +550,10 @@ class App:
                 seen, jpeg = pv.seq, pv.jpeg
                 await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                  + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
-        except (ConnectionError, asyncio.CancelledError):  # the browser left; nothing to clean up
+        except (ConnectionError, asyncio.CancelledError):  # the browser left (or hid its view)
             pass
+        finally:
+            self.preview.viewers -= 1
         return resp
 
     # ---- recordings: list and download

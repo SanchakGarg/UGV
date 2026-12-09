@@ -8,7 +8,7 @@ One call to run() is one camera session with one set of settings. Everything goe
     ("status", text)                     what the camera is doing
     ("log", text, level)                 a line for the log
     ("video", bytes, is_keyframe, t)     one H.264 frame of the recording stream (t: host monotonic seconds)
-    ("preview", bytes)                   one JPEG for the browser
+    ("preview", bytes)                   one JPEG for the browser (only while `view` is set: someone is watching)
     ("fps", {"4k": f, "preview": f})     once a second
     ("error", text, frames_seen)         the session failed; the process exits after sending it
 """
@@ -17,13 +17,13 @@ import signal
 import time
 
 
-def run(pf: dict, bitrate: int, out, stop) -> None:
+def run(pf: dict, bitrate: int, out, stop, view=None) -> None:
     # Ctrl+C and SSH hangups are the parent's to handle: it stops this process through `stop`.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     frames = 0
     try:
-        frames = _session(pf, bitrate, out, stop)
+        frames = _session(pf, bitrate, out, stop, view)
     except Exception as e:  # anything Python can still catch: report it and exit
         _put(out, ("error", str(e), frames), wait=1.0)
 
@@ -39,7 +39,7 @@ def _put(out, msg, wait: float = 0.0) -> bool:
         return False
 
 
-def _session(pf: dict, bitrate: int, out, stop) -> int:
+def _session(pf: dict, bitrate: int, out, stop, view) -> int:
     import depthai as dai
 
     _put(out, ("status", "searching for the OAK on USB…"))
@@ -95,8 +95,9 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             pf_frames = pq.tryGetAll()
             if pf_frames:
                 got = True
-                counts["preview"] += 1
-                _put(out, ("preview", bytes(pf_frames[-1].getData())))  # dropped if the parent is behind
+                if view is None or view.is_set():  # nobody watching: don't copy JPEGs to the parent for nothing
+                    counts["preview"] += 1
+                    _put(out, ("preview", bytes(pf_frames[-1].getData())))  # dropped if the parent is behind
             now = time.monotonic()
             if now - count_t >= 1.0:
                 _put(out, ("fps", {k: v / (now - count_t) for k, v in counts.items()}))

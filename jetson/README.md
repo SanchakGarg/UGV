@@ -42,9 +42,11 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.
-- **Camera on / off / restart.** Press `v` or use the buttons under the feed. *Camera off* frees the OAK and its
-  power draw; *restart camera* starts it again with the full settings. When frames stop, the feed is greyed out
-  and says why (off, starting, or crashed and restarting).
+- **Hide the live view** with `v` (or the button under the feed). That only stops the stream to *your* browser
+  (remembered across reloads): the camera keeps running and keeps recording 4K. When no browser is watching, the
+  camera process doesn't send previews at all, which saves the Jetson's CPU.
+- **Restart camera** starts the OAK again with the full settings. When frames stop, the feed is greyed out and says
+  why (starting, or crashed and restarting). With `--no-camera` the camera starts off, and *turn camera on* starts it.
 - **The OAK runs in its own process** (`oak_camera.py`). When the OAK crashes, depthai can abort the whole Python
   process ("Failed to boot device!", `terminate called…`, core dumped). Now only the camera process dies, and
   the web page, driving and the recording carry on. The camera is started again 3 s later.
