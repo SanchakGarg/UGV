@@ -579,7 +579,6 @@ function fillSettings() {
   for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
-  form.nav_turn_flip.checked = v.nav_turn_flip;
   form.cam_on.checked = !v.no_camera;
   form.record.checked = v.record;
   formSeq = s.seq;
@@ -597,7 +596,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_explore: form.nav_explore.checked, nav_turn_flip: form.nav_turn_flip.checked,
+    nav_explore: form.nav_explore.checked,
   };
 }
 
@@ -706,8 +705,7 @@ function renderNav() {
     const tr = { visual: "vision", "imu+visual": "vision + IMU", imu: "IMU only (no features)", start: "vision" }[n.track] || n.track;
     $("navTrack").innerHTML = `${n.track === "imu" ? '<span class="warn">' : '<span class="ok">'}● ${tr}</span> ` +
       `<span class="dim">${n.inl} matched · ${n.ms} ms/frame${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
-      `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}` +
-      `${n.turn_sign === -1 ? " · turns reversed" : ""}</span>`;
+      `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}</span>`;
   } else $("navTrack").innerHTML = '<span class="dim">–</span>';
   const lim = `<span class="dim"> · at most ${Math.round(st.drive.speed * 100)}% (Drive panel speed)</span>`;
   $("navGoal").innerHTML = (n.goal

@@ -55,7 +55,9 @@ OPTIONS = dict(
     speed=0.35,          # drive command when going straight
     turn=0.5,            # largest turn command
     min_turn=0.30,       # smallest turn command that turns the rover on the spot
-    k_turn=1.0,          # turn command per radian of heading error
+    k_turn=0.3,          # turn command per radian of heading error: low, because the pose arrives late (camera,
+                         # depth, tracking, the drive loop, the motors' ramp: a few tenths of a second) and a strong
+                         # correction overshoots (a 90 degree turn swings to 180 and back; straight lines zigzag)
     lookahead=0.5,
     goal_tol=0.25,       # arrived when this close
     stop_dist=0.40,      # stop if something is this close in front (from the front of the rover)
@@ -66,7 +68,6 @@ OPTIONS = dict(
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
     rover_len=0.36, rover_width=0.25,
-    turn_sign=1,         # -1: this rover turns left for a positive turn command (learned while driving)
 )
 HIT, MISS, L_MIN, L_MAX = 0.85, -0.4, -2.0, 3.5
 OCC, FREE = 0.6, -0.4
@@ -728,10 +729,7 @@ class NavCore:
         self.step_ms = 0.0
         self.first_t = None
         self.warned_up = False
-        self.turn_seg = None    # check_turns: (direction asked, since)
-        self.turn_prev = None
-        self.turn_score = 0.0   # degrees turned the way asked (+) or the other way (-)
-        self.turn_learned = False
+
 
     # ---- inputs
     def add_imu(self, batch):
@@ -813,6 +811,7 @@ class NavCore:
         self.p_wb = p_wc - self.R_wb @ self.cam_xyz
         yaw = math.atan2(self.R_wb[1, 0], self.R_wb[0, 0])
         self.pose = (float(self.p_wb[0]), float(self.p_wb[1]), yaw)
+
         if self.home is None and self.located:
             self.home = self.pose[:2]
             self.home_pose = (*self.pose, float(p_wc[2]))
@@ -835,36 +834,9 @@ class NavCore:
             self.lost_since = self.lost_since or now
         else:
             self.lost_since = None
-        v, w = self.decide(now)
-        self.check_turns(t, v, w)
-        self.cmd = (v, w * self.o.turn_sign)
+        self.cmd = self.decide(now)
         self.step_ms = (time.perf_counter() - t0) * 1000
         return self.cmd
-
-    def check_turns(self, t, v, w):
-        """Does the rover turn the way it's told? The follower's commands assume a positive turn command turns
-        right (as the board's mixer does by default); wiring or wheel settings can make it turn left instead, and
-        then the rover spins away from every goal (and, with the goal behind it, back and forth). While it turns on
-        the spot, add up how far the heading the camera sees moves with the turn asked for (+) or against it (-):
-        45 degrees against reverses the commands."""
-        yaw = None if self.pose is None or self.lost_since is not None else self.pose[2]
-        want = 0 if (v != 0.0 or abs(w) < 0.05) else (1 if w > 0 else -1)  # +1: asked to turn right
-        if want == 0 or self.turn_seg is None or self.turn_seg[0] != want:
-            self.turn_seg = None if want == 0 else (want, t)
-        elif yaw is not None and self.turn_prev is not None and t - self.turn_seg[1] > 0.25:  # past the lag
-            d = math.degrees(wrap(yaw - self.turn_prev))
-            if abs(d) < 30:  # a tracking jump is no evidence
-                self.turn_score += -want * d  # right = heading down
-            limit = 90 if self.turn_learned else 45
-            if self.turn_score <= -limit:
-                self.o.turn_sign = -self.o.turn_sign
-                self.turn_learned, self.turn_score = True, 0.0
-                self.follow.reset()
-                self.log("Navigation: the rover turned the opposite way to what it was asked, so its turn commands "
-                         "are now reversed (Settings → navigation keeps this)", "w")
-            elif self.turn_score >= 45:
-                self.turn_learned, self.turn_score = True, 0.0
-        self.turn_prev = yaw
 
     def _why_not_started(self, t):
         if not self.depth.items:
@@ -1101,7 +1073,7 @@ class NavCore:
     def status(self):
         s = {"st": self.state, "why": self.why, "track": self.track_mode, "inl": self.inliers,
              "ms": round(self.step_ms), "frames": self.frames, "located": self.located, "map_name": self.map_name,
-             "fixes": self.fixes, "saved": self.saved_t, "turn_sign": self.o.turn_sign}
+             "fixes": self.fixes, "saved": self.saved_t}
         if not self.located:
             s["looks"], s["best"] = self.reloc_tries, self.reloc_best
         if self.pose is not None and self.located:
@@ -1375,7 +1347,6 @@ class NavLink:
         self.log = log
         self.maps = maps
         self.maps_seq = 0  # bumped when the worker saves a map
-        self.on_learn = None  # (name, value): navigation found out something worth keeping in the settings
         self.cam_xyz = list(cam_xyz)
         self.opts = dict(opts or {})
         self.ctx = mp.get_context("spawn")
@@ -1466,11 +1437,6 @@ class NavLink:
                 self.cmd, self.cmd_t = (m[1], m[2]), m[3]
             elif k == "status":
                 self.status = m[1]
-                ts = m[1].get("turn_sign")
-                if ts in (1, -1) and ts != self.opts.get("turn_sign", 1):
-                    self.opts["turn_sign"] = ts
-                    if self.on_learn is not None:
-                        self.on_learn("turn_sign", ts)
             elif k == "map":
                 self.map_png, self.map_meta = m[1], m[2]
                 self.map_v += 1

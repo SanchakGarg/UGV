@@ -214,7 +214,6 @@ EDITABLE = {
     "no_camera": bool,
     "out": _folder,
     "nav_explore": bool,
-    "nav_turn_flip": bool,
 }
 
 
@@ -869,6 +868,7 @@ class Drive:
         self.fs_events = 0
         self.prev_fs = False
         self.nav = None              # nav.NavLink: drives when navigating and nobody holds a key
+        self.nav_rec = self.nav_st = None  # the last navigation status put in the recording
         self.auto = False            # the last command came from navigation
         self.tel_seen = 0.0
         self.thread = threading.Thread(target=self._loop, daemon=True, name="drive")
@@ -964,6 +964,30 @@ class Drive:
         if (y, x) != self.cmd or self.rec.active:
             self.rec.write("rover/cmd", rr.Scalars([y, x]), now)
         self.cmd = (y, x)
+        if self.rec.active and self.nav is not None and self.nav.active:
+            self._record_nav(now)
+
+    def _record_nav(self, now: float) -> None:
+        """What navigation thinks, into the recording (each new status, ~5 a second): its state, pose, goal and
+        path, and the command it wants (before the page's speed limit), so a drive can be looked at afterwards."""
+        s = self.nav.status
+        if s is self.nav_rec:
+            return
+        self.nav_rec = s
+        w = self.rec.write
+        st = (s.get("st"), s.get("why"))
+        if st != self.nav_st:
+            self.nav_st = st
+            w("nav/state", rr.TextLog(f"{st[0]}{': ' + st[1] if st[1] else ''}"), now)
+        if s.get("pose"):
+            w("nav/pose", rr.Scalars(s["pose"]), now)                  # x, y (m), heading (rad)
+        if s.get("cmd"):
+            w("nav/cmd", rr.Scalars(s["cmd"]), now)                    # throttle, turn (x > 0 turns right)
+        w("nav/tracking", rr.Scalars([float(s.get("inl") or 0), float(s.get("ms") or 0)]), now)
+        if s.get("goal"):
+            w("nav/goal", rr.Scalars(s["goal"]), now)
+        status = {k: v for k, v in s.items() if k != "trail"}
+        w("nav/status", rr.TextLog(json.dumps(status, separators=(",", ":"))), now)
 
 
 # --------------------------------------------------------------------------------------------- web server
@@ -979,7 +1003,6 @@ class App:
         self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
         self.sys = SysStats(args.out)
         self.maps_seq = 0      # bumped when a map is saved, so pages refresh their list
-        nav.on_learn = self.nav_learned
 
     # ---- what every browser sees
 
@@ -1111,16 +1134,6 @@ class App:
 
     # ---- commands from a browser
 
-    def nav_learned(self, name, value) -> None:
-        """Navigation found out which way this rover turns: keep it in the settings for next time."""
-        if name == "turn_sign":
-            flip = value == -1
-            if flip != self.a.nav_turn_flip:
-                self.a.nav_turn_flip = flip
-                self.settings_seq += 1
-                self.save()
-                self.log(f"Settings: navigation's turns {'reversed' if flip else 'normal'} for this rover (saved)")
-
     def save(self) -> bool:
         try:
             save_settings(self.a.settings, self.a)
@@ -1160,8 +1173,8 @@ class App:
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
         if "out" in changed:
             self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
-        if "nav_explore" in changed or "nav_turn_flip" in changed:
-            self.nav.set_options(explore=self.a.nav_explore, turn_sign=-1 if self.a.nav_turn_flip else 1)
+        if "nav_explore" in changed:
+            self.nav.set_options(explore=self.a.nav_explore)
         self.settings_seq += 1
         saved = self.save()
         cam_changed = [k for k in CAMERA_KEYS if k in changed]
@@ -1445,9 +1458,6 @@ def main() -> None:
     ap.add_argument("--nav-explore", action=argparse.BooleanOptionalAction, default=True,
                     help="navigation may plan through places it hasn't seen yet (default on; --no-nav-explore keeps "
                          "it on floor it has seen)")
-    ap.add_argument("--nav-turn-flip", action=argparse.BooleanOptionalAction, default=False,
-                    help="navigation: the rover turns left for a positive turn command, so reverse its turns "
-                         "(found out by itself while driving, and saved)")
     ap.add_argument("--nav-fps", type=float, default=15, help="navigation's camera frames per second (default 15)")
     ap.add_argument("--maps", default=N.MAPS_DIR, help=f"folder for saved navigation maps (default {N.MAPS_DIR})")
     ap.add_argument("--settings", default=SETTINGS,
@@ -1475,8 +1485,7 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore,
-                                        "turn_sign": -1 if args.nav_turn_flip else 1}, maps=args.maps)
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
