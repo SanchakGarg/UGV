@@ -124,7 +124,7 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
   keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
-  `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--nav-speed 0.35`, `--no-nav-explore`,
+  `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--no-nav-explore`,
   `--maps ~/ugv_maps` (where navigation maps are saved), `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
@@ -155,8 +155,10 @@ and its IMU, through the same visual SLAM as [`vslam.py`](#3d-map-and-path-from-
    (the ESP's), or a code block (`host.send("nav", "start")`). The OAK restarts with depth and a small extra
    stream for navigation; a few seconds later the panel shows *mapping* and a map starts to grow as the camera
    sees the floor and the walls. Where navigation started is the map's origin: x straight ahead, y to the left.
-3. **Tap the map** where the rover should go. It plans a path (the dashed blue line) and drives there, replanning
-   every second. *back to start* (`h`) drives back to where navigation started. *cancel goal* stops it. Drag to
+3. **Tap the map** where the rover should go. The map has north up, not the rover's heading: the orange box is the
+   rover and its white arrow is the way it faces (at the start that's to the right). Or type a goal under the map:
+   *go [2] m ahead [0.5] m left ▶ go*, measured from where the rover is and the way it faces. It plans a path (the
+   dashed blue line) and drives there, replanning every second. *back to start* (`h`) drives back to where navigation started. *cancel goal* stops it. Drag to
    look around the map, the wheel or ＋ / － to zoom, ◎ to follow the rover again.
 4. From the rover's own page or a code block, `host.send("nav", "goto", 3, 0)` goes 3 m ahead and
    `host.send("nav", "home")` goes back. The *Jetson navigation buttons* example on its Code page puts those on
@@ -218,9 +220,11 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   the rover's middle). The camera's height above the floor is found on its own.
 - **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward. Tap one to the
   left: the rover should turn left (it sends the same `drive` commands as the keys: `x` > 0 turns right).
-- **Speed:** *Settings → navigation → speed* (default 35 % of full). Start slow in an open space with the e-stop
-  to hand. If the rover doesn't turn on the spot at all, raise `min_turn` in `OPTIONS` at the top of `nav.py`
-  (skid steer needs a push to start turning); if it overshoots its turns, lower `k_turn`.
+- **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no
+  harder than the keys would at that speed. Start slow (20 %) in an open space with the e-stop
+  to hand. If the rover doesn't turn on the spot at all, raise the Drive panel's speed a little (skid steer needs a
+  push to start turning: navigation turns with at least `min_turn` in `OPTIONS` at the top of `nav.py`, but never
+  more than the speed allows); if it overshoots its turns, lower `k_turn`.
 
 **What it can't do (yet)**
 

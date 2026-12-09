@@ -576,7 +576,7 @@ function fillSettings() {
   form.focus_mode.value = typeof v.focus === "number" ? "manual" : v.focus;
   form.focus_lens.value = typeof v.focus === "number" ? v.focus : 120;
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
-  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out", "nav_speed"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
@@ -596,7 +596,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_speed: num("nav_speed"), nav_explore: form.nav_explore.checked,
+    nav_explore: form.nav_explore.checked,
   };
 }
 
@@ -707,9 +707,10 @@ function renderNav() {
       `<span class="dim">${n.inl} matched · ${n.ms} ms/frame${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
       `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}</span>`;
   } else $("navTrack").innerHTML = '<span class="dim">–</span>';
-  $("navGoal").innerHTML = n.goal
+  const lim = `<span class="dim"> · at most ${Math.round(st.drive.speed * 100)}% (Drive panel speed)</span>`;
+  $("navGoal").innerHTML = (n.goal
     ? `(${n.goal[0].toFixed(1)}, ${n.goal[1].toFixed(1)}) m${n.d != null ? ` · <b>${n.d.toFixed(1)} m</b> to go` : ""}`
-    : '<span class="dim">none: tap the map</span>';
+    : '<span class="dim">none: tap the map, or "go" below</span>') + lim;
   renderMaps(n, on);
   if (n.img != null && n.img !== nav.v && !nav.loading) loadNavMap(n.img);
   if (!on && n.img == null) { nav.img = null; nav.meta = null; nav.v = null; }
@@ -890,4 +891,13 @@ $("btnMapSave").onclick = () => {
   if (name) cmd("nav", { op: "save", name });
 };
 $("btnMapHere").onclick = () => cmd("nav", "here");
+$("navGotoForm").onsubmit = (e) => {
+  e.preventDefault();
+  const x = parseFloat($("navAhead").value) || 0, y = parseFloat($("navLeft").value) || 0;
+  if (!x && !y) return;
+  const n = st.nav || {};
+  if (!n.on) { nav.note = ["start navigation first", Date.now()]; renderNav(); return; }
+  if (n.located === false) { nav.note = ["not on the map yet", Date.now()]; renderNav(); return; }
+  cmd("nav", { op: "goto", x, y });
+};
 $("btnNavCancel").onclick = () => cmd("nav", "clear");

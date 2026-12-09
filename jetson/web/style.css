@@ -52,6 +52,11 @@ body {
 .sysbar span.bad { background: var(--red); color: #fff; }
 .sysbar span.bad b { color: #ffe3e8; }
 @media (max-width: 760px) { .sysbar span.opt { display: none; } }
+.nav-goto { align-items: center; }
+.nav-goto label { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.nav-goto input { width: 62px; padding: 6px 6px; border-radius: 10px; border: 2px solid #e4def5; font: inherit;
+  font-family: var(--mono); }
+.nav-goto .k { font-weight: 800; color: var(--soft); }
 .nav-maps select { flex: 1 1 140px; min-width: 0; padding: 7px 8px; border-radius: 12px; border: 2px solid #e4def5;
   background: #fff; font: inherit; color: inherit; }
 .rec-badge { padding: 6px 14px; font-weight: 800; border-radius: 999px; font-size: 13px; transition: transform .2s; }

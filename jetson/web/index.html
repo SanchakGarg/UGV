@@ -87,6 +87,12 @@
         <button id="btnNavHome" class="btn">🏠 back to start <kbd>h</kbd></button>
         <button id="btnNavCancel" class="btn">✖ cancel goal</button>
       </div>
+      <form class="buttons nav-goto" id="navGotoForm" title="a goal measured from where the rover is and the way it faces">
+        <span class="k">go</span>
+        <label><input id="navAhead" type="number" step="0.5" value="1" min="-50" max="50"> m ahead</label>
+        <label><input id="navLeft" type="number" step="0.5" value="0" min="-50" max="50"> m left</label>
+        <button class="btn green" type="submit">▶ go</button>
+      </form>
       <div class="buttons nav-maps">
         <select id="navMapSel" title="maps saved on the Jetson"><option value="">no saved maps</option></select>
         <button id="btnMapLoad" class="btn" title="start navigation on this map">📂 load</button>
@@ -208,9 +214,7 @@
         <label>command rate <span><input name="rate" type="number" min="5" max="50" step="1"> <small>Hz</small></span></label>
         <label>key timeout <span><input name="client_timeout" type="number" min="0.2" max="2" step="0.1"> <small>s</small></span></label>
         <label>telemetry <span><input name="tel_hz" type="number" min="1" max="50" step="1"> <small>Hz</small></span></label>
-        <div class="sgroup">🧭 navigation</div>
-        <label>speed <span><input name="nav_speed" type="range" min="0.1" max="1" step="0.05">
-          <small data-show="nav_speed" data-pct></small></span></label>
+        <div class="sgroup">🧭 navigation <small class="dim">(it drives at the Drive panel's speed, never faster)</small></div>
         <label class="check"><input name="nav_explore" type="checkbox"> may plan through places it hasn't seen yet</label>
         <div class="sgroup">🚀 when it starts</div>
         <label class="check"><input name="cam_on" type="checkbox"> camera on</label>

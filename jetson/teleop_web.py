@@ -213,7 +213,6 @@ EDITABLE = {
     "record": bool,
     "no_camera": bool,
     "out": _folder,
-    "nav_speed": _num(float, 0.1, 1.0),
     "nav_explore": bool,
 }
 
@@ -934,7 +933,11 @@ class Drive:
                 self.nav.takeover("driven from the Jetson's page")
                 auto = None
         if auto is not None:
+            # never faster than the speed set on the page: forward up to `speed`, turning up to what the keys
+            # would turn, both scaled by the same factor so the rover keeps to the same arc
             y, x = auto
+            f = min(1.0, self.speed / max(abs(y), 1e-6), self.speed * self.a.turn / max(abs(x), 1e-6))
+            y, x = y * f, x * f
         self.auto = auto is not None
         if y or x:
             self.moving_until = now + 0.3
@@ -1139,13 +1142,14 @@ class App:
             setattr(self.a, k, v)
         if "speed" in changed:
             self.drive.speed = self.a.speed
+            self.nav.set_options(speed=self.a.speed)
         if "tel_hz" in changed:
             self.rover.tel_hz = self.a.tel_hz
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
         if "out" in changed:
             self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
-        if "nav_speed" in changed or "nav_explore" in changed:
-            self.nav.set_options(speed=self.a.nav_speed, explore=self.a.nav_explore)
+        if "nav_explore" in changed:
+            self.nav.set_options(explore=self.a.nav_explore)
         self.settings_seq += 1
         saved = self.save()
         cam_changed = [k for k in CAMERA_KEYS if k in changed]
@@ -1178,6 +1182,7 @@ class App:
             self.log("EMERGENCY STOP", "w")
         elif k == "speed" and isinstance(v, (int, float)):
             d.speed = max(0.05, min(1.0, round(float(v), 2)))
+            self.nav.set_options(speed=d.speed)  # navigation cruises at the page's speed too
             if d.speed != self.a.speed:  # remembered for next time
                 self.a.speed = d.speed
                 self.settings_seq += 1
@@ -1204,6 +1209,15 @@ class App:
                     self.nav.command("goal", x=float(v["x"]), y=float(v["y"]))
                 except (KeyError, TypeError, ValueError):
                     return
+            elif op == "goto" and isinstance(v, dict):
+                try:
+                    x, y = float(v.get("x", 0)), float(v.get("y", 0))
+                except (TypeError, ValueError):
+                    return
+                if abs(x) > 50 or abs(y) > 50:
+                    self.log("Navigation: goals are limited to 50 m away", "w")
+                    return
+                self.nav.command("goto", x=x, y=y)
             elif op in ("load", "save") and isinstance(v, dict):
                 name = N.map_name(v.get("name"))
                 if op == "load" and not os.path.exists(N.map_path(self.a.maps, name)):
@@ -1416,8 +1430,6 @@ def main() -> None:
                          "(autofocus, can hunt and blur), or a lens position 0-255 (bigger = closer)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
                     help="camera position on the rover, m (x forward, y left, z up), for the 3D view and navigation")
-    ap.add_argument("--nav-speed", type=float, default=0.35,
-                    help="navigation: drive command when going straight, 0.1-1 (default 0.35)")
     ap.add_argument("--nav-explore", action=argparse.BooleanOptionalAction, default=True,
                     help="navigation may plan through places it hasn't seen yet (default on; --no-nav-explore keeps "
                          "it on floor it has seen)")
@@ -1448,7 +1460,7 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    nav = N.NavLink(log, args.cam_xyz, {"speed": args.nav_speed, "explore": args.nav_explore}, maps=args.maps)
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
