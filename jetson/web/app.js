@@ -357,7 +357,7 @@ function renderCamera() {
   $("feed").classList.toggle("stale", !flowing);
   const res = resName(c.rec);
   $("feedRec").classList.toggle("hidden", !st.rec.active || !c.on);
-  $("feedRec").textContent = `● REC ${res}${c.depth_now ? " + depth" : ""}`;
+  $("feedRec").textContent = `● REC ${[c.video ? res : "", c.depth_now ? "depth" : ""].filter(Boolean).join(" + ") || "telemetry"}`;
   $("feedRes").textContent = `${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s`;
   const dim = (t) => `<span class="dim">${t}</span>`;
   if (!c.on) {
@@ -389,9 +389,10 @@ function renderCamera() {
     `<span class="${v >= 0.8 * target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
   $("fps4k").innerHTML = f(c.fps.video, c.target);
   $("fpsDepth").innerHTML = !c.depth ? dim("off") : c.depth_now ? f(c.fps.depth, c.depth_fps) : dim("when recording");
+  if (!c.colour_now) $("fps4k").innerHTML = dim(c.running ? "not needed" : "—");
   $("fpsView").innerHTML = `${c.viewers}`;
   $("camRec").innerHTML = st.rec.active
-    ? `<span class="bad">saving ${res} H.264${c.depth_now ? " + depth" : ""}</span>`
+    ? `<span class="bad">saving ${[c.video ? `${res} H.264` : "", c.depth_now ? "depth" : ""].filter(Boolean).join(" + ") || "telemetry only"}</span>`
     : dim(c.running ? "live only (not saved)" : "–");
 }
 
@@ -407,9 +408,16 @@ function renderRecording() {
   }
   $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
   $("recFile").title = r.path || r.outdir;
+  const c = st.cam, dimS = (t) => `<span class="dim">${t}</span>`;
   $("recVideo").innerHTML = r.active
-    ? `${r.video} frames ${resName(st.cam.rec)} H.264` + (st.cam.depth ? ` · ${r.depth} depth` : ` · <span class="dim">no depth</span>`)
-    : `<span class="dim">–</span>`;
+    ? (c.video ? `${r.video} frames ${resName(c.rec)} H.264` : dimS("no colour video"))
+      + " · " + (c.depth ? `${r.depth} depth` : dimS("no depth"))
+    : dimS("–");
+  for (const [id, key] of [["recWantVideo", "video"], ["recWantDepth", "depth"]]) {
+    const box = $(id);
+    if (document.activeElement !== box) box.checked = c[key];
+  }
+  if (!c.video && !c.depth) $("recVideo").innerHTML = dimS(r.active ? "telemetry only" : "telemetry only (nothing ticked)");
   $("recMarks").textContent = r.markers;
   const qCls = r.dropped ? "bad" : r.queue > r.qmax / 2 ? "warn" : "dim";
   $("recQueue").innerHTML = `<span class="${qCls}">${r.queue}/${r.qmax}${r.dropped ? `   dropped ${r.dropped}` : ""}</span>`;
@@ -512,6 +520,7 @@ function fillSettings() {
     form[name].value = v[name].join("x");
   }
   form.depth.checked = v.depth;
+  form.video.checked = v.video;
   form.depth_close.checked = v.depth_close;
   const presetText = { DEFAULT: "balanced (recommended)", ROBOTICS: "robotics", FAST_ACCURACY: "only sure pixels, light",
     ACCURACY: "only sure pixels", FAST_DENSITY: "fill more, light (noisy)", DENSITY: "fill more (noisy)",
@@ -532,7 +541,7 @@ function readSettings() {
   const num = (k) => Number(form[k].value);
   return {
     fps: num("fps"), record_size: form.record_size.value.split("x").map(Number),
-    bitrate: num("bitrate"), depth: form.depth.checked, depth_fps: num("depth_fps"),
+    bitrate: num("bitrate"), video: form.video.checked, depth: form.depth.checked, depth_fps: num("depth_fps"),
     depth_preset: form.depth_preset.value, depth_close: form.depth_close.checked, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
@@ -576,9 +585,14 @@ form.addEventListener("submit", (e) => {
   setMsg("saving…", "dim");
   send({ t: "settings", v });
 });
+// Quick toggles on the Recording panel: what a recording keeps. Saved like any setting.
+for (const [id, key] of [["recWantVideo", "video"], ["recWantDepth", "depth"]])
+  $(id).addEventListener("change", (e) => send({ t: "settings", quick: true, v: { [key]: e.target.checked } }));
+
 $("btnRevert").onclick = () => { if (st) { fillSettings(); setMsg("edits undone", "dim"); } };
 
 function settingsSaved(m) {
+  if (m.quick) { if (!m.ok) alert(m.text); return; } // a toggle on the Recording panel: leave the form alone
   if (m.ok) { setDirty(false); formSeq = -1; } // take the server's (cleaned-up) values on the next state
   setMsg(m.ok ? `✓ ${m.text}` : `✗ ${m.text}`, m.ok ? "ok" : "bad");
 }

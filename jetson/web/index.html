@@ -68,6 +68,10 @@
         <div id="recHead" class="row"></div>
         <div class="row"><span class="k">file</span><span id="recFile" class="v ellip"></span></div>
         <div class="row"><span class="k">video</span><span id="recVideo" class="v"></span></div>
+        <div class="row"><span class="k">record</span><span class="v rec-what">
+          <label class="pill"><input type="checkbox" id="recWantVideo"> 🎨 colour video</label>
+          <label class="pill"><input type="checkbox" id="recWantDepth"> 🌊 depth</label>
+        </span></div>
         <div class="row"><span class="k">marks</span><span id="recMarks" class="v"></span></div>
         <div class="row"><span class="k">queue</span><span id="recQueue" class="v"></span></div>
         <div class="buttons">
@@ -151,6 +155,7 @@
         <label>max fps <span><input name="fps" type="number" min="1" step="1"> <small id="fpsMax"></small></span></label>
         <label>resolution <select name="record_size"></select></label>
         <label>bitrate <span><input name="bitrate" type="number" min="2000" max="50000" step="1000"> <small>kbit/s</small></span></label>
+        <label class="check"><input name="video" type="checkbox"> record colour video</label>
         <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour; runs only while recording)</label>
         <label>depth fps <span><input name="depth_fps" type="number" min="1" max="30" step="1"> <small>max 30</small></span></label>
         <label>depth style <select name="depth_preset"></select></label>

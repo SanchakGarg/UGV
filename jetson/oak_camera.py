@@ -4,8 +4,8 @@ depthai can abort the whole process when the OAK crashes (a C++ exception in its
 here means that only this process dies; the web page and driving carry on, and teleop_web.py starts a new one.
 
 The OAK is asked for as little as possible, because every job costs it power:
-  - always: ONE colour output at the recording size (4K) into ONE H.264 encoder. The same frames are recorded and
-    shown in the browser; nothing else is scaled or encoded;
+  - only when pf["colour"] (someone watching, or recording video): ONE colour output at the recording size into
+    ONE H.264 encoder. The same frames are recorded and shown in the browser; nothing else is scaled or encoded;
   - only when pf["depth"] (teleop_web asks for it only while recording): the two mono cameras and stereo depth.
 
 One call to run() is one camera session with one set of settings. Everything goes back to the parent as tuples on
@@ -61,6 +61,7 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
     fps = pf["fps"]
     size = tuple(pf["rec"])
     depth_on = bool(pf.get("depth"))
+    colour_on = pf.get("colour", True)
     if depth_on:
         import cv2
         import json
@@ -73,18 +74,21 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
         _put(out, ("calib", [list(map(float, r)) for r in K], list(DEPTH_SIZE), cj), wait=1.0)
     frames = 0
     with dai.Pipeline(device) as p:
-        cam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
-        # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
-        cam.setRawNumFramesPool(2)
-        cam.setOutputsNumFramesPool(3)
-        rgb = cam.requestOutput(size, dai.ImgFrame.Type.NV12, fps=fps)  # the one and only colour output
-        venc = p.create(dai.node.VideoEncoder).build(rgb, frameRate=fps,
-                                                     profile=dai.VideoEncoderProperties.Profile.H264_MAIN,
-                                                     keyframeFrequency=max(1, int(round(fps))))
-        venc.setBitrateKbps(bitrate)
-        venc.setNumFramesPool(3)
-        venc.setMaxOutputFrameSize(3 * 1024 * 1024)  # a 4K keyframe at 20 Mbit/s is well under 1 MB
-        dq = None
+        vq = dq = None
+        if colour_on:
+            cam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
+            # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
+            cam.setRawNumFramesPool(2)
+            cam.setOutputsNumFramesPool(3)
+            rgb = cam.requestOutput(size, dai.ImgFrame.Type.NV12, fps=fps)  # the one and only colour output
+            venc = p.create(dai.node.VideoEncoder).build(rgb, frameRate=fps,
+                                                         profile=dai.VideoEncoderProperties.Profile.H264_MAIN,
+                                                         keyframeFrequency=max(1, int(round(fps))))
+            venc.setBitrateKbps(bitrate)
+            venc.setNumFramesPool(3)
+            venc.setMaxOutputFrameSize(3 * 1024 * 1024)  # a 4K keyframe at 20 Mbit/s is well under 1 MB
+            # Never block the OAK: about a second of video.
+            vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)
         if depth_on:
             dfps = pf["depth_fps"]
             left = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B).requestOutput((640, 480), fps=dfps)
@@ -99,19 +103,17 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             if pf.get("depth_close"):  # extended disparity: sees down to ~20 cm instead of ~35 cm, costs more work
                 stereo.setExtendedDisparity(True)
             dq = stereo.depth.createOutputQueue(maxSize=4, blocking=False)
-        # Never block the OAK: about a second of video.
-        vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)
         p.start()
         _put(out, ("status", name))
-        _put(out, ("log", f"Camera: {size[0]}x{size[1]} H.264 at {fps:g} fps"
-                          + (f", depth {DEPTH_SIZE[0]}x{DEPTH_SIZE[1]} at {pf['depth_fps']:g} fps" if depth_on
-                             else ""), "i"))
+        what = ([f"{size[0]}x{size[1]} H.264 at {fps:g} fps"] if colour_on else []) \
+            + ([f"depth {DEPTH_SIZE[0]}x{DEPTH_SIZE[1]} at {pf['depth_fps']:g} fps"] if depth_on else [])
+        _put(out, ("log", "Camera: " + ", ".join(what), "i"))
         offset = None
-        counts = {"video": 0, "depth": 0} if depth_on else {"video": 0}
+        counts = ({"video": 0} if colour_on else {}) | ({"depth": 0} if depth_on else {})
         count_t = last_frame = last_video = time.monotonic()
         while not stop.is_set() and p.isRunning():
             got = False
-            for f in vq.tryGetAll():
+            for f in vq.tryGetAll() if vq is not None else ():
                 got = True
                 last_video = time.monotonic()
                 frames += 1
@@ -140,7 +142,7 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 last_frame = now
             elif now - last_frame > 4.0:  # reconnected but silent, or wedged
                 raise RuntimeError("no frames from the OAK for 4 s (it may have crashed)")
-            if now - last_video > 5.0:  # depth still coming, but the colour encoder has stalled
+            if colour_on and now - last_video > 5.0:  # depth still coming, but the colour encoder has stalled
                 raise RuntimeError("no colour video from the OAK for 5 s, only depth (its encoder stalled)")
             else:
                 time.sleep(0.003)

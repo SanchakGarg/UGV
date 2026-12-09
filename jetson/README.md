@@ -96,6 +96,10 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   as a point cloud in front of the rover box, turning with the IMU. The default is 15 fps, about 0.5 MB/s on top of the video. The stereo cameras only run while
   recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
   drops depth.
+- **Choose what a recording keeps.** The *Video* and *Depth* switches in the Recording panel (or `--no-video`,
+  `--no-depth`, or the Settings checkboxes) pick what goes in the file, and they're saved. The OAK only runs what's
+  needed: depth only starts the stereo cameras, video only starts the colour camera and encoder, and with both off
+  a recording is telemetry only and the camera isn't started for it. The live web view still works with video off.
 - **Settings panel.** Max fps, resolution, bitrate, depth and depth fps, speed,
   turn scale, command rate, key timeout, telemetry rate, whether the camera is on and recording starts at launch,
   and the recordings folder. *Save & apply* checks the values, applies them now (camera settings restart the
@@ -103,7 +107,7 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
   keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
-  `--depth-fps 15`, `--no-depth`,
+  `--depth-fps 15`, `--no-video`, `--no-depth`,
   `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check

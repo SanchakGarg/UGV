@@ -55,7 +55,7 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
 REC_SIZES = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720]]
-CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
+CAMERA_KEYS = ("video", "fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
 DEPTH_PRESETS = ["DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "FAST_DENSITY", "DENSITY", "HIGH_DETAIL"]
 
 
@@ -101,6 +101,7 @@ EDITABLE = {
     "fps": _num(float, 1, 60),
     "record_size": _size(REC_SIZES),
     "bitrate": _num(int, 2000, 50000),
+    "video": bool,
     "depth": bool,
     "depth_fps": _num(float, 1, 30),
     "depth_preset": _choice(DEPTH_PRESETS),
@@ -398,7 +399,6 @@ class Camera:
         self.video_frames = 0
         self.depth_path = None    # the recording the depth is going into
         self.depth_frames = 0
-        rec.set_static("camera/rgb", rr.VideoStream(codec=rr.VideoCodec.H264))
         threading.Thread(target=self._manage, daemon=True, name="camera").start()
 
     # ---- what to run
@@ -425,14 +425,27 @@ class Camera:
         return ladder[min(self.level, len(ladder) - 1)]
 
     def want(self):
-        """None: camera not needed. Otherwise whether it needs depth (only while recording)."""
+        """None: camera not needed. Otherwise (colour, depth): what the OAK has to run right now.
+        Colour: someone watching, or recording with video on. Depth: recording with depth on."""
         if not self.enabled:
             return None
-        if self.rec.active or self.rec_pending:
-            return bool(self.a.depth and self.ladder_step()["depth_ok"])
-        if self.live.wanted():
-            return False
-        return None
+        recording = self.rec.active or self.rec_pending
+        colour = self.live.wanted() or (recording and self.a.video)
+        depth = recording and bool(self.a.depth and self.ladder_step()["depth_ok"])
+        return (colour, depth) if colour or depth else None
+
+    def _start_recording(self) -> None:
+        """Open the file. The video stream is declared only when video is recorded, so a depth-only file doesn't
+        look like one whose video went missing."""
+        with self.rec.lock:
+            if self.a.video:
+                self.rec.static["camera/rgb"] = rr.VideoStream(codec=rr.VideoCodec.H264)
+            else:
+                self.rec.static.pop("camera/rgb", None)
+        self.rec.start()
+
+    def records_something(self) -> bool:
+        return self.enabled and (self.a.video or self.a.depth)
 
     # ---- control (from the web page)
 
@@ -455,8 +468,8 @@ class Camera:
         elif self.rec_pending:
             self.rec_pending = False
             self.log("Recording cancelled (the camera wasn't ready yet)")
-        elif not self.enabled:
-            self.rec.start()  # no camera: telemetry only, straight away
+        elif not self.records_something():
+            self._start_recording()  # no camera, or neither video nor depth recorded: telemetry only, straight away
         else:
             self.pending_since = time.monotonic()
             self.rec_pending = True
@@ -467,7 +480,7 @@ class Camera:
         if self.rec_pending and time.monotonic() - self.pending_since > self.START_WAIT:
             self.rec_pending = False
             self.log(f"Camera not ready after {self.START_WAIT:g} s: recording without video", "w")
-            self.rec.start()
+            self._start_recording()
             self.log(f"Recording started without video: the camera sent none within {self.START_WAIT:g} s", "w")
 
     def restart(self) -> None:
@@ -480,13 +493,14 @@ class Camera:
 
     # ---- the child process
 
-    def _spawn(self, depth: bool) -> None:
+    def _spawn(self, want: tuple) -> None:
+        colour, depth = want
         import importlib
 
         mod, fn = self.WORKER.split(":")
         target = getattr(importlib.import_module(mod), fn)
         step = self.ladder_step()
-        self.profile = dict(rec=step["size"], fps=step["fps"], depth=depth, depth_fps=step["depth_fps"],
+        self.profile = dict(rec=step["size"], fps=step["fps"], colour=colour, depth=depth, depth_fps=step["depth_fps"],
                             depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, why=step["why"])
         self.q = self.ctx.Queue(maxsize=64)
         self.stop_ev = self.ctx.Event()
@@ -598,14 +612,11 @@ class Camera:
     # ---- frames
 
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
-        """One encoded frame: to the live view if anyone watches, and to the .rrd while recording."""
-        if self.rec_pending and keyframe and self.profile is not None \
-                and self.profile["depth"] == self.want():  # the camera is up, with depth if wanted: go
-            self.rec_pending = False
-            self.rec.start()
-            self.log(f"Camera ready after {time.monotonic() - self.pending_since:.1f} s: recording")
+        """One encoded frame: to the live view if anyone watches, and to the .rrd while recording (if video is on)."""
+        if keyframe and self.a.video:
+            self._ready()
         self.live.feed(data, keyframe, t, self.profile["rec"] if self.profile else self.a.record_size)
-        if not self.rec.active:
+        if not self.rec.active or not self.a.video:
             self.video_path = None
             return
         if self.video_path != self.rec.path:  # a new recording: wait for its first keyframe
@@ -619,6 +630,8 @@ class Camera:
 
     def on_depth(self, png: bytes, t: float) -> None:
         """One 16-bit PNG depth frame (mm), aligned to the colour camera. Written only while recording."""
+        if not self.a.video:
+            self._ready()  # no video recorded: the first depth frame is the start
         if not self.rec.active:
             return
         if self.depth_path != self.rec.path:  # a new recording
@@ -627,6 +640,14 @@ class Camera:
         self.rec.write("world/rover/camera/depth", rr.EncodedDepthImage(png, media_type="image/png", meter=1000.0,
                                                           colormap="turbo", depth_range=[200.0, 8000.0]),
                        t, block=True)
+
+    def _ready(self) -> None:
+        """A waiting recording starts at the first frame it will keep, once the camera runs what it needs."""
+        if self.rec_pending and self.profile is not None \
+                and (self.profile["colour"], self.profile["depth"]) == self.want():
+            self.rec_pending = False
+            self._start_recording()
+            self.log(f"Camera ready after {time.monotonic() - self.pending_since:.1f} s: recording")
 
     def on_calib(self, K, size, calib_json: str) -> None:
         """Where the camera sits on the rover, its pinhole (so the 3D view shows depth as a point cloud that turns
@@ -781,6 +802,8 @@ class App:
                 "rec": (self.cam.profile or {}).get("rec", self.a.record_size),
                 "kbps": self.a.bitrate,
                 "running": self.cam.profile is not None,
+                "video": self.a.video,                                    # recorded with colour video
+                "colour_now": bool((self.cam.profile or {}).get("colour")),
                 "depth": self.a.depth,                                    # recorded with depth
                 "depth_now": bool((self.cam.profile or {}).get("depth")),  # stereo running right now
                 "depth_fps": (self.cam.profile or {}).get("depth_fps", self.a.depth_fps),
@@ -959,7 +982,7 @@ class App:
                     self.command(m.get("k"), m.get("v"))
                 elif t == "settings":
                     ok, text = self.apply_settings(m.get("v") or {})
-                    await ws.send_str(json.dumps({"t": "settings", "ok": ok, "text": text}))
+                    await ws.send_str(json.dumps({"t": "settings", "ok": ok, "text": text, "quick": bool(m.get("quick"))}))
                 elif t == "ping":
                     await ws.send_str(json.dumps({"t": "pong", "ts": m.get("ts")}))
         finally:
@@ -1072,6 +1095,8 @@ def main() -> None:
     ap.add_argument("--bitrate", type=int, default=12000,
                     help="H.264 bitrate, kbit/s (default 12000; 20000 suits 4K); also what the live view needs "
                          "from the network")
+    ap.add_argument("--video", action=argparse.BooleanOptionalAction, default=True,
+                    help="record the colour video (default on; --no-video for depth and telemetry only)")
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
