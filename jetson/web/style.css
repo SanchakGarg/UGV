@@ -154,6 +154,7 @@ body {
   font: 700 12px var(--round);
 }
 .tag.rec { background: var(--red); color: #fff; }
+.tag.warn { background: var(--yellow); color: #fff; }
 .fpsrow .k { width: auto; }
 .fpsrow .v { margin-right: 16px; }
 

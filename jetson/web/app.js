@@ -127,7 +127,7 @@ for (const b of document.querySelectorAll("button")) b.addEventListener("keydown
 // fragmented MP4 and decoded here with Media Source Extensions. Watching is what makes the camera run: with the view
 // hidden (v) and nothing recording, the OAK is idle.
 let viewOn = localStorage.getItem("ugvView") !== "off";
-const player = { ws: null, ms: null, sb: null, queue: [], last: 0, error: "" };
+const player = { ws: null, ms: null, sb: null, queue: [], last: 0, error: "", stat: null, behind: 0 };
 
 function stopFeed() {
   const p = player, v = $("feed");
@@ -150,6 +150,7 @@ function startFeed() {
     if (typeof ev.data === "string") {
       const m = JSON.parse(ev.data);
       if (m.t === "init") newSource(m); // first frame, or the camera restarted: a fresh decoder
+      else if (m.t === "stat") { player.stat = m; renderDelay(); }
       return;
     }
     player.queue.push(ev.data);
@@ -192,21 +193,41 @@ function pump() {
   }
 }
 
-// Stay live: jump to the newest frame when behind, keep playing, and drop what's long gone.
+// Stay live: play a little fast when slightly behind, jump to the newest frame when well behind, keep playing,
+// and drop what's long gone.
 setInterval(() => {
   const v = $("feed"), sb = player.sb;
   if (!sb || !v.buffered.length) return;
   const end = v.buffered.end(v.buffered.length - 1);
-  if (end - v.currentTime > 0.5) v.currentTime = Math.max(0, end - 0.1);
+  const behind = end - v.currentTime;
+  player.behind = player.behind * 0.8 + behind * 0.2;
+  if (behind > 0.4) v.currentTime = Math.max(0, end - 0.04);
+  v.playbackRate = behind > 0.12 ? 1.25 : 1;
   if (v.paused) v.play().catch(() => {});
   const start = v.buffered.start(0);
   if (!sb.updating && v.currentTime - start > 20) sb.remove(start, v.currentTime - 5);
-}, 400);
+}, 150);
+
+// How late the picture is, by stage: camera -> Jetson, waiting on the Jetson, and buffered in this browser.
+// (Wi-Fi transit isn't in it; it's a few ms when the link keeps up, and shows up as Jetson waiting when it doesn't.)
+function renderDelay() {
+  const s = player.stat, el = $("feedDelay");
+  if (!s || s.cam == null || !viewOn) { el.classList.add("hidden"); return; }
+  const br = Math.round(player.behind * 1000);
+  const total = s.cam + s.jet + br;
+  el.classList.remove("hidden");
+  el.classList.toggle("warn", total > 400);
+  el.textContent = `delay ~${total} ms`;
+  el.title = `camera → Jetson ${s.cam} ms · waiting on Jetson ${s.jet} ms · buffered in browser ${br} ms`
+    + ` · sending ${(s.kbps / 1000).toFixed(1)} Mbit/s` + (s.skips ? ` · skipped ahead ${s.skips}× (network too slow)` : "");
+  if (s.skips) el.textContent += ` · skipping (Wi-Fi too slow)`;
+}
 
 function toggleView() {
   viewOn = !viewOn;
   localStorage.setItem("ugvView", viewOn ? "on" : "off");
   if (viewOn) startFeed(); else stopFeed();
+  player.stat = null; renderDelay();
   if (st) renderCamera();
 }
 

@@ -36,6 +36,7 @@ import re
 import shutil
 import signal
 import socket
+import sys
 import subprocess
 import threading
 import time
@@ -197,10 +198,19 @@ class Live:
 
     The H.264 frames are repackaged (not decoded or re-encoded) as fragmented MP4, one frame per fragment, and sent
     over a WebSocket. The browser plays it with Media Source Extensions and its own video decoder. A browser that
-    falls behind skips ahead to the next keyframe (one a second), so it never builds a backlog."""
+    falls behind skips ahead to the next keyframe (one a second), so it never builds a backlog.
+
+    "Behind" is measured by age, not by count: every fragment carries the time it reached the Jetson, and one that's
+    waited longer than MAX_AGE when its turn to be sent comes is dropped, with the rest up to the next keyframe.
+    The socket's buffer is kept small (SNDBUF, LOWAT), so the frames wait here, where their age is seen, and not in
+    the kernel's self-sizing buffer: on a link slower than the video that grows to megabytes, seconds of video that
+    can't be dropped (and the connection's pings wait behind it until it times out)."""
 
     GRACE = 10.0     # s the camera keeps running after the last viewer leaves (a page reload shouldn't reboot it)
     BACKLOG = 24     # fragments a slow browser may be behind before it skips to the next keyframe
+    MAX_AGE = 0.35   # s: a fragment older than this when it's to be sent is dropped (skip to the next keyframe)
+    SNDBUF = 64 * 1024  # bytes the kernel may hold for one viewer (SO_SNDBUF; Linux doubles it)
+    LOWAT = 32 * 1024   # and of those, not yet sent, before it asks for more (TCP_NOTSENT_LOWAT)
 
     def __init__(self, log):
         self.log = log
@@ -253,7 +263,7 @@ class Live:
         self.last_pts = pts
         pkt = av.Packet(data)
         pkt.stream, pkt.pts, pkt.dts, pkt.time_base, pkt.is_keyframe = stream, pts, pts, stream.time_base, keyframe
-        self.key_queue.append(keyframe)
+        self.key_queue.append((keyframe, t, time.monotonic()))
         try:
             container.mux(pkt)
         except Exception as e:
@@ -312,8 +322,9 @@ class Live:
             elif kind == b"moof":
                 self.frag = [box]
             elif kind == b"mdat" and self.frag:
-                key = self.key_queue.popleft() if self.key_queue else False
-                self._publish("frag", key, b"".join(self.frag) + box)
+                now = time.monotonic()
+                info = self.key_queue.popleft() if self.key_queue else (False, now, now)  # (key, taken, arrived)
+                self._publish("frag", info, b"".join(self.frag) + box)
                 self.frag = []
 
     def _publish(self, kind, info, data) -> None:
@@ -344,6 +355,17 @@ class LiveClient:
         self.waiting_key = True
         self.skips = 0
         self.closed = False
+        self.ages = collections.deque(maxlen=48)  # (camera -> Jetson, Jetson -> socket) in s, recent fragments
+        self.sent_bytes = 0
+
+    def too_old(self, t: float, max_age: float) -> bool:
+        """At send time: a fragment that's waited too long starts a skip to the next keyframe."""
+        if time.monotonic() - t <= max_age:
+            return False
+        self.pending = collections.deque(m for m in self.pending if m[0] == "init")
+        self.waiting_key = True
+        self.skips += 1
+        return True
 
     def offer(self, kind, info, data, backlog) -> None:
         if kind == "init":
@@ -351,12 +373,13 @@ class LiveClient:
             self.pending.append(("init", info, data))
             self.waiting_key = True
         else:
-            if self.waiting_key and not info:
+            key = info[0]
+            if self.waiting_key and not key:
                 return
             if len(self.pending) > backlog:  # this browser is behind: drop the backlog, resume at a keyframe
                 self.pending = collections.deque(m for m in self.pending if m[0] == "init")
                 self.skips += 1
-                if not info:
+                if not key:
                     self.waiting_key = True
                     self.event.set()
                     return
@@ -991,11 +1014,26 @@ class App:
             self.log(f"Browser disconnected ({request.remote})")
         return ws
 
+    def _low_water(self, request) -> None:
+        """A small kernel buffer for this viewer, so a slow link backs up where frames can be dropped (see Live)."""
+        sock = request.transport.get_extra_info("socket") if request.transport else None
+        if sock is None:
+            return
+        lowat = getattr(socket, "TCP_NOTSENT_LOWAT", 25 if sys.platform.startswith("linux") else None)
+        for level, opt, val in ((socket.SOL_SOCKET, socket.SO_SNDBUF, self.live.SNDBUF),
+                                (socket.IPPROTO_TCP, lowat, self.live.LOWAT)):
+            if opt is not None:
+                try:
+                    sock.setsockopt(level, opt, val)
+                except OSError:
+                    pass
+
     async def live_ws(self, request):
         """The live view: a WebSocket of fragmented MP4 (see Live). Watching is what starts the camera."""
         ws = web.WebSocketResponse(heartbeat=5, max_msg_size=0)
         await ws.prepare(request)
         client = LiveClient()
+        self._low_water(request)
         self.live.join(client)
         self.cam.wake.set()
 
@@ -1005,7 +1043,20 @@ class App:
             client.closed = True
             client.event.set()
 
+        async def stats():  # what this viewer's delay is, on the Jetson's side, once a second
+            last_skips = 0
+            while not client.closed:
+                await asyncio.sleep(1.0)
+                cam = sorted(a for a, _ in client.ages)
+                jet = sorted(b for _, b in client.ages)
+                med = lambda v: round(v[len(v) // 2] * 1000) if v else None
+                await ws.send_str(json.dumps({
+                    "t": "stat", "cam": med(cam), "jet": med(jet), "skips": client.skips - last_skips,
+                    "kbps": round(client.sent_bytes * 8 / 1000), "now": round(time.monotonic(), 3)}))
+                last_skips, client.sent_bytes = client.skips, 0
+
         rt = asyncio.create_task(reader())
+        st = asyncio.create_task(stats())
         try:
             while not client.closed:
                 await client.event.wait()
@@ -1014,11 +1065,17 @@ class App:
                     kind, info, data = client.pending.popleft()
                     if kind == "init":
                         await ws.send_str(json.dumps({"t": "init", **info}))
+                    elif client.too_old(info[2], self.live.MAX_AGE):
+                        continue  # behind: skip to the next keyframe rather than show old frames
                     await ws.send_bytes(data)
+                    client.sent_bytes += len(data)
+                    if kind == "frag":
+                        client.ages.append((info[2] - info[1], time.monotonic() - info[2]))
         except (ConnectionError, asyncio.CancelledError):  # the browser left (or hid its view)
             pass
         finally:
             rt.cancel()
+            st.cancel()
             self.live.leave(client)
         return ws
 

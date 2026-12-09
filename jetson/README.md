@@ -47,10 +47,13 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
 - **`r` waits for the camera.** The camera may be resting or need that restart, which takes a few seconds, so `r`
   shows *waiting for camera…* and the file opens at the camera's first keyframe. Every recording starts with video
   and depth, never with seconds of telemetry only. Press `r` again to cancel. If the camera isn't up within
-  20 s, the recording starts anyway without video, and the Log says so.
+  30 s, the recording starts anyway without video, and the Log says so.
 - **Nothing waits on anything else.** A browser on a slow link skips ahead to the next keyframe (one a second)
-  instead of falling behind. The live view needs about the bitrate (12 Mbit/s by default) from the network; lower
-  it in Settings for a weak Wi-Fi link. The recording is written on its own thread, and drive commands go out on
+  instead of falling behind: a frame that has waited on the Jetson for more than 0.35 s is dropped, and the
+  Jetson keeps only 64 kB per viewer in its network buffer (Linux otherwise lets it grow to seconds of video).
+  The tag on the video shows the delay; hover it to see where the time goes (camera to Jetson, waiting on the
+  Jetson, buffered in the browser). If it says *skipping*, the link can't carry the bitrate (12 Mbit/s by
+  default): lower it in Settings. The recording is written on its own thread, and drive commands go out on
   another.
 - **A recording** (`r`) is one `.rrd` file with the colour video (`camera/rgb`, H.264 straight from the OAK),
   stereo depth, and all the rover telemetry. The default is **2K (2560x1440) at 12 Mbit/s with depth at 15 fps**:
