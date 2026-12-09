@@ -1,0 +1,300 @@
+// UGV teleop, web: talks to teleop_web.py over a WebSocket, shows the MJPEG feed, sends the keys you hold.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const MOTOR_STATE = ["off", "idle", "run", "noload", "FAULT", "probe"];
+const DRIVE_KEYS = new Set(["w", "a", "s", "d", "q", "e", "z", "c", "up", "down", "left", "right"]);
+const ARROWS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+const PAD_DIRS = { "1,0": "w", "-1,0": "s", "0,-1": "a", "0,1": "d", "1,-1": "q", "1,1": "e", "-1,-1": "z", "-1,1": "c" };
+
+let ws = null;
+let st = null;            // latest state from the server
+let rtt = null;           // WebSocket round trip, ms
+const held = new Set();   // drive keys held on the keyboard
+const padHeld = new Set(); // drive keys held on the on-screen pad
+
+// ------------------------------------------------------------------ connection
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => {
+    $("conn").textContent = "connected";
+    startFeed();
+  };
+  ws.onclose = () => {
+    $("conn").textContent = "disconnected, retrying…";
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === "state") { st = m; render(); }
+    else if (m.t === "pong") rtt = performance.now() - m.ts;
+  };
+}
+
+function send(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+function cmd(k, v) { send({ t: "cmd", k, v }); }
+
+function sendHeld() {
+  send({ t: "held", keys: [...new Set([...held, ...padHeld])] });
+}
+
+// While anything is held, repeat the set every 100 ms. The server lets go of a browser's keys if it goes quiet
+// for 0.5 s (tab closed, laptop asleep, network gone), so nothing can stay stuck down.
+setInterval(() => { if (held.size || padHeld.size) sendHeld(); }, 100);
+setInterval(() => send({ t: "ping", ts: performance.now() }), 1000);
+
+function releaseAll() {
+  held.clear();
+  padHeld.clear();
+  sendHeld();
+}
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+
+// ------------------------------------------------------------------ keyboard
+
+function keyName(e) {
+  if (ARROWS[e.key]) return ARROWS[e.key];
+  return e.key.length === 1 ? e.key.toLowerCase() : e.key;
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser shortcuts alone
+  const k = keyName(e);
+  if (DRIVE_KEYS.has(k)) {
+    e.preventDefault();
+    if (!held.has(k)) { held.add(k); sendHeld(); }
+    return;
+  }
+  if (e.repeat) return;
+  const speed = st ? st.drive.speed : 0.4;
+  switch (k) {
+    case " ": e.preventDefault(); releaseAll(); cmd("stop"); break;
+    case "g": cmd("arm"); break;
+    case "b": releaseAll(); cmd("disarm"); break;
+    case "x": releaseAll(); cmd("estop"); break;
+    case "l": cmd("latch"); break;
+    case "r": cmd("rec"); break;
+    case "m": cmd("marker"); break;
+    case "-": case "_": cmd("speed", speed - 0.05); break;
+    case "=": case "+": cmd("speed", speed + 0.05); break;
+    default:
+      if (/^[0-9]$/.test(k)) cmd("speed", k === "0" ? 1 : Number(k) / 10);
+  }
+});
+
+document.addEventListener("keyup", (e) => {
+  const k = keyName(e);
+  if (held.delete(k)) sendHeld();
+});
+
+// ------------------------------------------------------------------ on-screen controls
+
+for (const b of document.querySelectorAll("#pad button")) {
+  const k = b.dataset.k;
+  if (k === "x") { b.addEventListener("click", () => { releaseAll(); cmd("estop"); }); continue; }
+  const up = () => { if (padHeld.delete(k)) sendHeld(); };
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); padHeld.add(k); sendHeld(); });
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointercancel", up);
+  b.addEventListener("lostpointercapture", up);
+}
+$("btnArm").onclick = () => cmd("arm");
+$("btnDisarm").onclick = () => { releaseAll(); cmd("disarm"); };
+$("btnStop").onclick = () => { releaseAll(); cmd("stop"); };
+$("btnEstop").onclick = () => { releaseAll(); cmd("estop"); };
+$("btnRec").onclick = () => cmd("rec");
+$("btnMark").onclick = () => cmd("marker");
+for (const b of document.querySelectorAll("button")) b.addEventListener("keydown", (e) => {
+  if (e.key === " " || e.key === "Enter") e.preventDefault(); // space is stop, not "click the focused button"
+});
+
+// ------------------------------------------------------------------ camera feed
+
+function startFeed() {
+  const img = $("feed");
+  img.onload = () => $("feedEmpty").classList.add("hidden");
+  img.onerror = () => { $("feedEmpty").classList.remove("hidden"); setTimeout(startFeed, 2000); };
+  img.src = `/video.mjpg?t=${Date.now()}`; // a fresh connection after every reconnect
+}
+
+// ------------------------------------------------------------------ rendering
+
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const sign = (v) => (v > 0) - (v < 0);
+const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const fmt = (v, d = 2) => (v >= 0 ? "+" : "") + Number(v).toFixed(d);
+
+function setBar(el, v) {
+  const [neg, , pos] = el.children;
+  const w = Math.min(1, Math.abs(v)) * 100;
+  neg.style.width = v < 0 ? `${w}%` : "0";
+  pos.style.width = v > 0 ? `${w}%` : "0";
+}
+
+function gauge(el, frac, n, color) {
+  if (el.children.length !== n) el.innerHTML = "<i></i>".repeat(n);
+  const on = Math.round(Math.max(0, Math.min(1, frac)) * n);
+  [...el.children].forEach((c, i) => c.classList.toggle("on", i < on));
+  if (color) el.style.setProperty("--c", color);
+}
+
+function badge(text, cls) { return `<span class="badge ${cls}">${text}</span>`; }
+
+let blink = 0;
+setInterval(() => { blink ^= 1; if (st) renderRecBadge(); }, 500);
+setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
+
+function renderRecBadge() {
+  const b = $("recBadge");
+  if (st.rec.active) {
+    b.className = `rec-badge on${blink ? " blink" : ""}`;
+    b.textContent = `● REC ${mmss(st.rec.secs)}`;
+  } else {
+    b.className = "rec-badge off";
+    b.textContent = st.rec.saving ? "◌ SAVING…" : "○ NOT RECORDING";
+  }
+}
+
+function render() {
+  renderRecBadge();
+  renderRover();
+  renderDrive();
+  renderCamera();
+  renderRecording();
+  renderLog(st.log);
+}
+
+function renderRover() {
+  const r = st.rover, t = r.tel;
+  $("link").innerHTML = r.connected
+    ? `<span class="ok">● ${esc(r.port)}</span> <span class="dim">${r.hz.toFixed(0)} Hz</span>`
+    : `<span class="warn">○ searching for the board on USB…</span>`;
+  if (!t) {
+    $("state").innerHTML = badge("NO TELEMETRY", "grey");
+    $("batt").innerHTML = $("imu").innerHTML = "";
+    $("motors").innerHTML = "";
+    return;
+  }
+  if (t.es) $("state").innerHTML = `${badge("E-STOP", "red")} <span class="bad">${esc(t.why || "")}</span> <span class="dim">g to arm and clear</span>`;
+  else if (t.arm) $("state").innerHTML = `${badge("ARMED", "green")} <span class="dim">${t.fs ? "failsafe: idle" : "driver " + esc(t.src || "-")} · allowed ${esc(t.lock || "-")}</span>`;
+  else $("state").innerHTML = `${badge("DISARMED", "yellow")} <span class="dim">press g to arm</span>`;
+
+  if (t.pw && t.pw.ok) {
+    const pct = t.pw.pct || 0;
+    const col = pct > 40 ? "var(--green)" : pct > 15 ? "var(--yellow)" : "var(--red)";
+    $("batt").innerHTML = `<span class="gauge batt-gauge" id="battGauge"></span> <span style="color:${col}">${pct.toFixed(0)}%  ${t.pw.v.toFixed(2)} V  ${t.pw.a.toFixed(1)} A</span>`;
+    gauge($("battGauge"), pct / 100, 10, col);
+  } else $("batt").innerHTML = `<span class="dim">no INA226</span>`;
+
+  $("imu").innerHTML = t.imu && t.imu.ok && t.imu.e
+    ? `hdg ${t.imu.e[0].toFixed(1)}°  roll ${fmt(t.imu.e[1], 1)}°  pitch ${fmt(t.imu.e[2], 1)}°`
+    : `<span class="dim">no BNO055</span>`;
+
+  const m = t.m;
+  if (m && m.d) {
+    const box = $("motors");
+    if (box.children.length !== 4) {
+      box.innerHTML = [0, 1, 2, 3].map((i) =>
+        `<div class="row"><span class="k strong">M${i + 1}</span><span class="sbar mbar"><i class="neg"></i><b></b><i class="pos"></i></span>` +
+        `<span class="v num d"></span><span class="v num a"></span><span class="v s"></span></div>`).join("");
+    }
+    [...box.children].forEach((row, i) => {
+      setBar(row.querySelector(".sbar"), m.d[i]);
+      row.querySelector(".d").textContent = fmt(m.d[i]);
+      row.querySelector(".a").textContent = `${m.a[i].toFixed(1).padStart(5)} A`;
+      const s = MOTOR_STATE[m.s[i]] || "?";
+      const el = row.querySelector(".s");
+      el.textContent = s;
+      el.className = `v s ${s === "FAULT" ? "bad" : s === "noload" ? "warn" : s === "run" ? "ok" : "dim"}`;
+    });
+  }
+}
+
+function renderDrive() {
+  const d = st.drive;
+  setBar($("barY"), d.cmd[0]);
+  setBar($("barX"), d.cmd[1]);
+  $("valY").textContent = fmt(d.cmd[0]);
+  $("valX").textContent = fmt(d.cmd[1]);
+  gauge($("speedGauge"), d.speed, 25, "var(--cyan)");
+  $("speedVal").textContent = `${Math.round(d.speed * 100)}%`;
+  $("mode").innerHTML = d.latch
+    ? `${badge("LATCH", "yellow")} <span class="dim">keys keep driving until space</span>`
+    : `${badge("HOLD", "cyan")} <span class="dim">drives while a key is held</span>`;
+
+  const active = PAD_DIRS[`${sign(d.dir[0])},${sign(d.dir[1])}`];
+  for (const b of document.querySelectorAll("#pad button")) {
+    if (b.dataset.k === "x") b.classList.toggle("idle", !active);
+    else b.classList.toggle("lit", b.dataset.k === active);
+  }
+
+  const rateOk = d.rate === 0 || d.rate > 0.8 * d.target;
+  const gapCls = d.gap < 120 ? "ok" : d.gap < 300 ? "warn" : "bad";
+  const rttCls = rtt == null ? "dim" : rtt < 100 ? "ok" : rtt < 250 ? "warn" : "bad";
+  $("health").innerHTML =
+    `<span class="${rateOk ? "ok" : "warn"}">${d.rate.toFixed(0)} cmd/s</span>  ` +
+    `<span class="${gapCls}">gap ${d.gap} ms</span>  ` +
+    `<span class="${d.failsafe ? "bad" : "ok"}">failsafe ${d.failsafe}</span>  ` +
+    `<span class="${rttCls}">link ${rtt == null ? "–" : rtt.toFixed(0) + " ms"}</span>`;
+
+  const recBtn = $("btnRec");
+  recBtn.textContent = st.rec.active ? "r · stop & save" : "r · start recording";
+  recBtn.classList.toggle("on", st.rec.active);
+}
+
+function renderCamera() {
+  const c = st.cam;
+  if (!c) {
+    $("camStatus").innerHTML = `<span class="dim">off (--no-camera)</span>`;
+    $("feedEmpty").classList.remove("hidden");
+    return;
+  }
+  const live = c.status.includes("USB");
+  const cls = c.status.startsWith("error") ? "bad" : live ? "ok" : "warn";
+  $("camStatus").innerHTML = `<span class="${cls}">${live ? "●" : "○"} ${esc(c.status)}</span>`;
+  const f = (v) => v == null ? `<span class="dim">—</span>` :
+    `<span class="${v >= 0.8 * c.target ? "ok" : "warn"}">${v.toFixed(1)} fps</span>`;
+  $("fps4k").innerHTML = f(c.fps["4k"]);
+  $("fpsPrev").innerHTML = f(c.fps.preview);
+  $("camRec").innerHTML = st.rec.active
+    ? `<span class="bad">saving ${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s</span>`
+    : `<span class="dim">idle (live only)</span>`;
+  $("feedRes").textContent = `view ${c.prev[0]}×${c.prev[1]} · rec ${c.rec[0]}×${c.rec[1]}`;
+  $("feedRec").classList.toggle("hidden", !st.rec.active);
+}
+
+function renderRecording() {
+  const r = st.rec;
+  if (r.active) {
+    $("recHead").innerHTML = `<span class="bad strong">${blink ? "●" : "○"} RECORDING</span>&nbsp;&nbsp;` +
+      `<span class="strong num">${mmss(r.secs)}   ${r.mb.toFixed(1)} MB   ${(r.mb / Math.max(1, r.secs)).toFixed(1)} MB/s</span>`;
+  } else {
+    $("recHead").innerHTML = r.saving ? `<span class="warn">◌ saving…</span>` : `<span class="dim strong">○ not recording</span>`;
+  }
+  $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
+  $("recFile").title = r.path || r.outdir;
+  $("recVideo").innerHTML = r.active ? `${r.video} frames, 4K H.264 (+ .mp4 beside the .rrd)` : `<span class="dim">–</span>`;
+  $("recMarks").textContent = r.markers;
+  const qCls = r.dropped ? "bad" : r.queue > r.qmax / 2 ? "warn" : "dim";
+  $("recQueue").innerHTML = `<span class="${qCls}">${r.queue}/${r.qmax}${r.dropped ? `   dropped ${r.dropped}` : ""}</span>`;
+}
+
+function renderLog(items) {
+  if (!items || !items.length) return;
+  const box = $("log");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  for (const [ts, lvl, msg] of items) {
+    const div = document.createElement("div");
+    div.innerHTML = `<span class="t">${ts}</span><span class="${lvl === "e" ? "e" : lvl === "w" ? "w" : ""}">${esc(msg)}</span>`;
+    box.appendChild(div);
+  }
+  while (box.children.length > 300) box.firstChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+connect();

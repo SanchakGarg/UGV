@@ -3,3 +3,4 @@ rerun-sdk>=0.24
 numpy
 opencv-python
 pyserial
+aiohttp       # teleop_web.py

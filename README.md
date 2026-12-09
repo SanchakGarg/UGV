@@ -288,7 +288,8 @@ I2C slave. It joins `HomeHub` by default and hosts its own `Tink` network when i
 
 [`jetson/teleop.py`](jetson/README.md) drives the rover from a terminal on the Jetson (the Glyph on USB) and records
 the OAK-D's colour, depth and stereo pair together with the rover's telemetry to a Rerun `.rrd` file. Recording starts
-and stops with a key, separately from driving. See [`jetson/README.md`](jetson/README.md).
+and stops with a key, separately from driving. `jetson/teleop_web.py` is the same in a browser: a 1080p live view
+while the OAK records 4K. See [`jetson/README.md`](jetson/README.md).
 
 ## Simulation
 

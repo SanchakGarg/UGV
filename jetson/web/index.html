@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UGV teleop</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="bar">
+  <span class="brand">UGV TELEOP</span>
+  <span id="clock" class="clock">--:--:--</span>
+  <span id="conn" class="conn">connecting…</span>
+  <span class="spacer"></span>
+  <span id="recBadge" class="rec-badge off">○ NOT RECORDING</span>
+</header>
+
+<main class="grid">
+  <div class="col left">
+  <!-- CAMERA -->
+  <section class="panel cam" style="--c: var(--magenta)">
+    <h2>CAMERA</h2>
+    <div class="feed">
+      <img id="feed" alt="">
+      <div id="feedEmpty" class="feed-empty">no camera feed</div>
+      <div class="feed-tags">
+        <span id="feedRec" class="tag rec hidden">● REC 4K</span>
+        <span id="feedRes" class="tag"></span>
+      </div>
+    </div>
+    <div class="row">
+      <span class="k">status</span><span id="camStatus" class="v">–</span>
+    </div>
+    <div class="row fpsrow">
+      <span class="k">4k</span><span id="fps4k" class="v num">—</span>
+      <span class="k">preview</span><span id="fpsPrev" class="v num">—</span>
+      <span class="k">record</span><span id="camRec" class="v dim">–</span>
+    </div>
+  </section>
+  <div class="pair">
+  <!-- RECORDING -->
+  <section class="panel rec" style="--c: var(--red)">
+    <h2>RECORDING</h2>
+    <div id="recHead" class="row"></div>
+    <div class="row"><span class="k">file</span><span id="recFile" class="v ellip"></span></div>
+    <div class="row"><span class="k">video</span><span id="recVideo" class="v"></span></div>
+    <div class="row"><span class="k">marks</span><span id="recMarks" class="v"></span></div>
+    <div class="row"><span class="k">queue</span><span id="recQueue" class="v"></span></div>
+    <div class="buttons">
+      <button id="btnRec" class="btn red">r · start recording</button>
+      <button id="btnMark" class="btn">m · marker</button>
+    </div>
+  </section>
+  <!-- KEYS -->
+  <section class="panel keys" style="--c: var(--yellow)">
+    <h2>KEYS</h2>
+    <div class="keylist">
+      <span><kbd>w a s d ↑←↓→</kbd> drive</span><span><kbd>q e z c</kbd> arcs</span>
+      <span><kbd>space</kbd> stop</span><span><kbd>l</kbd> hold / latch</span>
+      <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
+      <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
+      <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span>
+    </div>
+  </section>
+  </div>
+  </div>
+  <div class="col right">
+  <!-- ROVER -->
+  <section class="panel rover" style="--c: var(--cyan)">
+    <h2>ROVER</h2>
+    <div class="row"><span class="k">link</span><span id="link" class="v"></span></div>
+    <div class="row"><span class="k">state</span><span id="state" class="v"></span></div>
+    <div class="row"><span class="k">batt</span><span id="batt" class="v"></span></div>
+    <div class="row"><span class="k">imu</span><span id="imu" class="v"></span></div>
+    <div class="row head"><span class="k">motor</span><span class="v dim">duty&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;amps&nbsp;&nbsp;state</span></div>
+    <div id="motors"></div>
+  </section>
+  <!-- DRIVE -->
+  <section class="panel drive" style="--c: var(--green)">
+    <h2>DRIVE</h2>
+    <div class="row"><span class="k">throttle</span><span class="sbar" id="barY"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valY" class="v num strong"></span></div>
+    <div class="row"><span class="k">turn</span><span class="sbar" id="barX"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valX" class="v num strong"></span></div>
+    <div class="row"><span class="k">speed</span><span class="gauge" id="speedGauge"></span><span id="speedVal" class="v num strong"></span></div>
+    <div class="row"><span class="k">mode</span><span id="mode" class="v"></span></div>
+    <div class="padwrap">
+      <div class="pad" id="pad">
+        <button data-k="q">q</button><button data-k="w">w</button><button data-k="e">e</button>
+        <button data-k="a">a</button><button data-k="x" class="stop" title="emergency stop">■</button><button data-k="d">d</button>
+        <button data-k="z">z</button><button data-k="s">s</button><button data-k="c">c</button>
+      </div>
+      <div class="padhint dim">
+        <div>hold keys or press the pad</div>
+        <div>w+a / w+d arc</div>
+        <div>space = stop</div>
+        <div>x = E-STOP</div>
+      </div>
+    </div>
+    <div class="row"><span class="k">input</span><span class="v"><span class="ok">● key press + release</span> <span class="dim">(browser)</span></span></div>
+    <div class="row"><span class="k">health</span><span id="health" class="v"></span></div>
+    <div class="buttons">
+      <button id="btnArm" class="btn green">g · arm</button>
+      <button id="btnDisarm" class="btn">b · disarm</button>
+      <button id="btnStop" class="btn">space · stop</button>
+      <button id="btnEstop" class="btn red">x · E-STOP</button>
+    </div>
+  </section>
+  <!-- LOG -->
+  <section class="panel log" style="--c: var(--grey)">
+    <h2>LOG</h2>
+    <div id="log" class="loglines"></div>
+  </section>
+  </div>
+
+
+
+
+
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

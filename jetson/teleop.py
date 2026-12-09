@@ -103,9 +103,10 @@ class Recorder:
 
     QUEUE = 400  # items; at 24 fps that's a few seconds of camera frames
 
-    def __init__(self, outdir: str, log: Log):
+    def __init__(self, outdir: str, log: Log, layout=None):
         self.outdir = os.path.expanduser(outdir)
         self.log = log
+        self.layout = layout or blueprint  # the viewer layout saved into each file
         self.lock = threading.Lock()  # guards self.rec, held only by the writer thread and start/stop/set_static
         self.q = queue.Queue(maxsize=self.QUEUE)
         self.rec = None
@@ -139,7 +140,7 @@ class Recorder:
             os.makedirs(self.outdir, exist_ok=True)
             self.path = os.path.join(self.outdir, datetime.now().strftime("teleop_%Y%m%d_%H%M%S.rrd"))
             rec = rr.RecordingStream("ugv_teleop")
-            rec.save(self.path, default_blueprint=blueprint())
+            rec.save(self.path, default_blueprint=self.layout())
             for path, obj in self.static.items():
                 rec.log(path, obj, static=True)
             self.rec, self.started, self.markers, self.dropped, self.errors = rec, time.monotonic(), 0, 0, 0

@@ -17,6 +17,38 @@ the rover is moving or not, and drive with or without a recording running.
    ...  camera, recording, keys and log panels below
 ```
 
+## Web version: `teleop_web.py`
+
+The same panels and keys in a browser, with the live colour feed. Run it on the Jetson and open
+`http://<jetson-address>:8000` on a laptop or phone on the same network:
+
+```bash
+python teleop_web.py                 # serves on port 8000
+python teleop_web.py --record        # start recording straight away
+python teleop_web.py --no-camera     # drive only
+```
+
+- **Smooth driving.** Browsers report real key presses and releases, so the rover drives exactly while a key is
+  down. You can hold `w`+`a` / `w`+`d` to drive in an arc. The on-screen pad works by touch too. If a tab is
+  closed, hidden or loses its connection, its keys are released within 0.5 s.
+- **1080p to watch, 4K to keep.** The OAK's colour camera runs two outputs, and the OAK's own encoders do the video
+  work. 3840x2160 goes to its H.264 encoder and is saved as is. 1920x1080 goes to its JPEG encoder and is sent to
+  the browser. The Jetson never decodes or re-encodes a frame.
+- **Nothing waits on anything else.** Each browser only ever gets the newest frame, so a slow Wi-Fi link shows
+  fewer frames instead of falling behind. The recording is written on its own thread, and drive commands go out on
+  another.
+- **A recording** (`r`) is a `.rrd` with the 4K video (`camera/rgb`) and all the rover telemetry, plus
+  `..._rgb4k.mp4` next to it for any video player. The `.mp4` needs `ffmpeg` (`sudo apt install ffmpeg`); without
+  it you get a raw `.h264`. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- Options: `--record-size 3840 2160`, `--preview-size 1920 1080` (`1280 720` for a weak Wi-Fi link),
+  `--bitrate 20000` (kbit/s), `--fps 24`, `--http-port 8000`.
+- The OAK on **USB 2** still works, because only compressed video crosses the cable. USB 3 gives more headroom.
+
+Tested on a Mac with a simulated board and a software camera. That camera made real 4K H.264 and 1080p JPEG at
+24 fps and fed them through the same code as the OAK. Results, while recording 4K and driving from a headless
+browser, with a second very slow client also watching: the feed showed 24 fps, the recording kept every frame,
+and drive commands went out every 50 ms (worst gap 60 ms). The OAK pipeline itself is not yet tested on hardware.
+
 ## Setup (once, on the Jetson)
 
 ```bash
