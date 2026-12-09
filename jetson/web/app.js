@@ -85,6 +85,8 @@ document.addEventListener("keydown", (e) => {
     case "r": cmd("rec"); break;
     case "m": cmd("marker"); break;
     case "v": toggleView(); break;
+    case "n": cmd("nav", "toggle"); break;
+    case "h": cmd("nav", "home"); break;
     case "-": case "_": cmd("speed", speed - 0.05); break;
     case "=": case "+": cmd("speed", speed + 0.05); break;
     default:
@@ -286,6 +288,7 @@ function render() {
   renderDrive();
   renderCamera();
   renderRecording();
+  renderNav();
   renderLog(st.log);
   renderSettings();
 }
@@ -555,8 +558,9 @@ function fillSettings() {
   form.focus_mode.value = typeof v.focus === "number" ? "manual" : v.focus;
   form.focus_lens.value = typeof v.focus === "number" ? v.focus : 120;
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
-  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out", "nav_speed"])
     form[k].value = v[k];
+  form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
   form.record.checked = v.record;
   formSeq = s.seq;
@@ -574,6 +578,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
+    nav_speed: num("nav_speed"), nav_explore: form.nav_explore.checked,
   };
 }
 
@@ -625,3 +630,187 @@ function settingsSaved(m) {
   if (m.ok) { setDirty(false); formSeq = -1; } // take the server's (cleaned-up) values on the next state
   setMsg(m.ok ? `✓ ${m.text}` : `✗ ${m.text}`, m.ok ? "ok" : "bad");
 }
+
+// ------------------------------------------------------------------ navigation
+
+// nav.py's map, drawn from above with north (+y) up. The picture of the grid comes from /api/navmap.png when it
+// changes (about once a second); the rover, its path and the goal are drawn on top from the state, 10 times a second.
+// Tap to send the rover there; drag to look around; the wheel or the buttons zoom.
+const NAV_TEXT = {
+  off: ["off", "grey"], starting: ["starting…", "yellow"], mapping: ["mapping", "cyan"], planning: ["planning", "cyan"],
+  driving: ["driving", "green"], blocked: ["blocked", "yellow"], lost: ["lost", "red"], waiting: ["waiting", "yellow"],
+  arrived: ["arrived", "green"],
+};
+const nav = { scale: 40, cx: 0, cy: 0, follow: true, img: null, meta: null, v: null, loading: false, drag: null };
+const navCanvas = $("navCanvas");
+
+function navWorldToPx(x, y, W, H) { return [W / 2 + (x - nav.cx) * nav.scale, H / 2 - (y - nav.cy) * nav.scale]; }
+function navPxToWorld(px, py, W, H) { return [nav.cx + (px - W / 2) / nav.scale, nav.cy - (py - H / 2) / nav.scale]; }
+
+async function loadNavMap(v) {
+  nav.loading = true;
+  try {
+    const r = await fetch(`/api/navmap.png?v=${v}`, { cache: "no-store" });
+    if (r.ok) {
+      nav.meta = JSON.parse(r.headers.get("X-Nav-Map") || "null");
+      nav.img = await createImageBitmap(await r.blob());
+      nav.v = v;
+    }
+  } catch (e) { /* next state tries again */ }
+  nav.loading = false;
+}
+
+function renderNav() {
+  const n = st.nav || { st: "off", on: false };
+  const [label, cls] = NAV_TEXT[n.st] || [n.st, "grey"];
+  const b = $("navBadge");
+  b.textContent = label;
+  b.className = `badge ${cls} nav-badge`;
+  const on = !!n.on;
+  $("btnNav").innerHTML = on ? "⏹ stop navigation <kbd>n</kbd>" : "🧭 start navigation <kbd>n</kbd>";
+  $("btnNav").className = `btn ${on ? "navon" : "green"}`;
+  $("btnNavHome").disabled = !on || !n.home;
+  $("btnNavCancel").disabled = !on || !n.goal;
+  const what = {
+    off: "off · the map and position start fresh each time it's turned on",
+    starting: n.why || "waiting for the camera",
+    mapping: n.why || "mapping as it moves · tap the map to send the rover there",
+    planning: "finding a way", driving: st.drive.auto ? "driving itself to the goal" : "driving to the goal",
+    blocked: n.why || "blocked", lost: n.why || "lost", waiting: n.why || "waiting",
+    arrived: "arrived · tap the map for the next goal",
+  }[n.st] || n.why || n.st;
+  $("navWhat").textContent = what;
+  $("navWhat").className = `v ellip ${n.st === "lost" || n.st === "blocked" ? "warn" : ""}`;
+  if (on && n.track) {
+    const tr = { visual: "vision", "imu+visual": "vision + IMU", imu: "IMU only (no features)", start: "vision" }[n.track] || n.track;
+    $("navTrack").innerHTML = `${n.track === "imu" ? '<span class="warn">' : '<span class="ok">'}● ${tr}</span> ` +
+      `<span class="dim">${n.inl} matched · ${n.ms} ms/frame${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
+      `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}</span>`;
+  } else $("navTrack").innerHTML = '<span class="dim">–</span>';
+  $("navGoal").innerHTML = n.goal
+    ? `(${n.goal[0].toFixed(1)}, ${n.goal[1].toFixed(1)}) m${n.d != null ? ` · <b>${n.d.toFixed(1)} m</b> to go` : ""}`
+    : '<span class="dim">none: tap the map</span>';
+  if (n.img != null && n.img !== nav.v && !nav.loading) loadNavMap(n.img);
+  if (!on && n.img == null) { nav.img = null; nav.meta = null; nav.v = null; }
+  $("navEmpty").classList.toggle("hidden", !!(nav.img || (on && n.pose)));
+  $("navEmptyMsg").textContent = on ? "waiting for the first map…" : "navigation is off";
+  $("navEmptySub").textContent = on ? (n.why || "the camera is starting") :
+    "start it to map as the rover moves, then tap the map to send it somewhere";
+  drawNav();
+}
+
+function drawNav() {
+  const c = navCanvas, dpr = window.devicePixelRatio || 1;
+  const W = Math.round(c.clientWidth * dpr), H = Math.round(c.clientHeight * dpr);
+  if (!W || !H) return;
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  const g = c.getContext("2d");
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#1b1e22";
+  g.fillRect(0, 0, W, H);
+  const n = (st && st.nav) || {};
+  if (nav.follow && n.pose) { nav.cx = n.pose[0]; nav.cy = n.pose[1]; }
+  const k = nav.scale * dpr, sc = nav.scale;
+  nav.scale = k; // draw in device pixels
+  const P = (x, y) => navWorldToPx(x, y, W, H);
+  if (nav.img && nav.meta) {
+    const m = nav.meta, [x0, y1] = P(m.x0, m.y0 + m.h * m.res);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(nav.img, x0, y1, m.w * m.res * k, m.h * m.res * k);
+  }
+  // 1 m grid ticks for scale
+  g.strokeStyle = "rgba(255,255,255,.06)";
+  g.lineWidth = 1;
+  const [wx0, wy1] = navPxToWorld(0, 0, W, H), [wx1, wy0] = navPxToWorld(W, H, W, H);
+  const step = k < 15 ? 5 : 1;
+  g.beginPath();
+  for (let x = Math.ceil(wx0 / step) * step; x <= wx1; x += step) { const [px] = P(x, 0); g.moveTo(px, 0); g.lineTo(px, H); }
+  for (let y = Math.ceil(wy0 / step) * step; y <= wy1; y += step) { const [, py] = P(0, y); g.moveTo(0, py); g.lineTo(W, py); }
+  g.stroke();
+  const line = (pts, col, w, dash) => {
+    if (!pts || pts.length < 2) return;
+    g.strokeStyle = col; g.lineWidth = w * dpr; g.setLineDash(dash ? dash.map((d) => d * dpr) : []);
+    g.lineJoin = g.lineCap = "round";
+    g.beginPath();
+    pts.forEach(([x, y], i) => { const [px, py] = P(x, y); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+    g.stroke();
+    g.setLineDash([]);
+  };
+  const dot = (pt, col, r) => {
+    if (!pt) return;
+    const [px, py] = P(pt[0], pt[1]);
+    g.fillStyle = col; g.beginPath(); g.arc(px, py, r * dpr, 0, 2 * Math.PI); g.fill();
+    g.strokeStyle = "#fff"; g.lineWidth = 2 * dpr; g.stroke();
+  };
+  line(n.trail, "rgba(230,60,50,.85)", 2);
+  line(n.path, "#3caaff", 3, [6, 4]);
+  dot(n.home, "#3cdc5a", 5);
+  dot(n.goal, "#3caaff", 7);
+  if (n.pose) { // the rover: its footprint (36 x 25 cm) and heading
+    const [px, py] = P(n.pose[0], n.pose[1]);
+    g.save();
+    g.translate(px, py);
+    g.rotate(-n.pose[2]);
+    const L = 0.36 * k, Wd = 0.25 * k, m = Math.max(1, 16 * dpr / Math.max(L, 1));
+    g.fillStyle = "#ff8a00"; g.strokeStyle = "#fff"; g.lineWidth = 2 * dpr;
+    g.beginPath();
+    g.rect(-L / 2 * m, -Wd / 2 * m, L * m, Wd * m);
+    g.fill(); g.stroke();
+    g.fillStyle = "#fff";
+    g.beginPath(); g.moveTo(L / 2 * m + 4 * dpr, 0); g.lineTo(L / 2 * m - 6 * dpr, -6 * dpr); g.lineTo(L / 2 * m - 6 * dpr, 6 * dpr); g.fill();
+    g.restore();
+  }
+  // scale bar
+  const bar = step * k;
+  g.fillStyle = "rgba(255,255,255,.8)";
+  g.fillRect(W - bar - 14 * dpr, H - 14 * dpr, bar, 3 * dpr);
+  g.font = `${11 * dpr}px ui-monospace, monospace`;
+  g.fillText(`${step} m`, W - bar - 14 * dpr, H - 20 * dpr);
+  nav.scale = sc;
+}
+
+function navZoom(f, px, py) {
+  const dpr = window.devicePixelRatio || 1, W = navCanvas.clientWidth, H = navCanvas.clientHeight;
+  if (px != null && !nav.follow) { // keep the point under the cursor still
+    const [wx, wy] = navPxToWorld(px, py, W, H);
+    nav.scale = Math.min(400, Math.max(3, nav.scale * f));
+    const [wx2, wy2] = navPxToWorld(px, py, W, H);
+    nav.cx += wx - wx2; nav.cy += wy - wy2;
+  } else nav.scale = Math.min(400, Math.max(3, nav.scale * f));
+  drawNav();
+}
+$("navZoomIn").onclick = () => navZoom(1.5);
+$("navZoomOut").onclick = () => navZoom(1 / 1.5);
+$("navFollow").onclick = () => { nav.follow = !nav.follow; $("navFollow").classList.toggle("on", nav.follow); drawNav(); };
+navCanvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = navCanvas.getBoundingClientRect();
+  navZoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+navCanvas.addEventListener("pointerdown", (e) => {
+  navCanvas.setPointerCapture(e.pointerId);
+  nav.drag = { x: e.clientX, y: e.clientY, cx: nav.cx, cy: nav.cy, moved: false };
+});
+navCanvas.addEventListener("pointermove", (e) => {
+  const d = nav.drag;
+  if (!d) return;
+  const dx = e.clientX - d.x, dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < 6) return;
+  if (!d.moved) { d.moved = true; nav.follow = false; $("navFollow").classList.remove("on"); }
+  nav.cx = d.cx - dx / nav.scale;
+  nav.cy = d.cy + dy / nav.scale;
+  drawNav();
+});
+navCanvas.addEventListener("pointerup", (e) => {
+  const d = nav.drag;
+  nav.drag = null;
+  if (!d || d.moved || !st || !st.nav || !st.nav.on) return;
+  const r = navCanvas.getBoundingClientRect();
+  const [x, y] = navPxToWorld(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+  cmd("nav", { op: "goal", x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
+});
+navCanvas.addEventListener("pointercancel", () => { nav.drag = null; });
+window.addEventListener("resize", drawNav);
+$("btnNav").onclick = () => cmd("nav", "toggle");
+$("btnNavHome").onclick = () => cmd("nav", "home");
+$("btnNavCancel").onclick = () => cmd("nav", "clear");

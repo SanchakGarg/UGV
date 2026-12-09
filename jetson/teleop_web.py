@@ -16,6 +16,10 @@ too much makes it brown out and crash):
 A slow browser skips ahead to the next keyframe instead of queueing, and the recording runs on its own thread:
 neither can hold up the other or driving.
 
+Navigation (`n`, or the Nav button on the rover's own page): nav.py runs visual SLAM on a small extra camera stream
+plus depth and the OAK's IMU, maps obstacles, plans a path to the point you tap on the map, and drives there. See
+nav.py and README.md.
+
 A recording (`r`) holds, on one wall-clock timeline "time":
   camera/rgb      H.264 video, 2K (2560x1440) by default (rr.VideoStream)
   world/rover/camera/depth   stereo depth, 640x360 16-bit mm, aligned to the colour camera; with the camera's
@@ -46,6 +50,7 @@ import rerun as rr
 import rerun.blueprint as rrb
 from aiohttp import WSMsgType, web
 
+import nav as N
 import teleop as T
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -126,6 +131,8 @@ EDITABLE = {
     "record": bool,
     "no_camera": bool,
     "out": _folder,
+    "nav_speed": _num(float, 0.1, 1.0),
+    "nav_explore": bool,
 }
 
 
@@ -413,6 +420,7 @@ class Camera:
     def __init__(self, args, rec: T.Recorder, log: WebLog, live: Live, enabled: bool = True):
         self.a, self.rec, self.log, self.live = args, rec, log, live
         self.enabled = enabled
+        self.nav = None           # nav.NavLink: while navigation is on, the camera also runs its frames and depth
         self.status = "idle" if enabled else "off"
         self.fps = {}
         self.running = True
@@ -464,14 +472,16 @@ class Camera:
         return ladder[min(self.level, len(ladder) - 1)]
 
     def want(self):
-        """None: camera not needed. Otherwise (colour, depth): what the OAK has to run right now.
-        Colour: someone watching, or recording with video on. Depth: recording with depth on."""
+        """None: camera not needed. Otherwise (colour, depth, nav): what the OAK has to run right now.
+        Colour: someone watching, or recording with video on. Depth: recording with depth on, or navigating.
+        Nav: navigation's own small frames."""
         if not self.enabled:
             return None
         recording = self.rec.active or self.rec_pending
+        nav = bool(self.nav is not None and self.nav.active)
         colour = self.live.wanted() or (recording and self.a.video)
-        depth = recording and bool(self.a.depth and self.ladder_step()["depth_ok"])
-        return (colour, depth) if colour or depth else None
+        depth = (recording and bool(self.a.depth and self.ladder_step()["depth_ok"])) or nav
+        return (colour, depth, nav) if colour or depth or nav else None
 
     def _start_recording(self) -> None:
         """Open the file. The video stream is declared only when video is recorded, so a depth-only file doesn't
@@ -534,7 +544,7 @@ class Camera:
     # ---- the child process
 
     def _spawn(self, want: tuple) -> None:
-        colour, depth = want
+        colour, depth, nav = want
         import importlib
 
         mod, fn = self.WORKER.split(":")
@@ -542,7 +552,7 @@ class Camera:
         step = self.ladder_step()
         self.profile = dict(rec=step["size"], fps=step["fps"], colour=colour, depth=depth, depth_fps=step["depth_fps"],
                             depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, focus=self.a.focus,
-                            why=step["why"])
+                            nav=nav, nav_fps=self.a.nav_fps, why=step["why"])
         self.q = self.ctx.Queue(maxsize=64)
         self.stop_ev = self.ctx.Event()
         self.proc = self.ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
@@ -605,6 +615,9 @@ class Camera:
                     self.on_video(msg[1], msg[2], msg[3])
                 elif kind == "depth":
                     self.on_depth(msg[1], msg[2])
+                elif kind == "nav":
+                    if self.nav is not None:
+                        self.nav.feed_frame(msg[1], msg[2], msg[3], msg[4])
                 elif kind == "imu":
                     self.on_imu(msg[1])
                 elif kind == "calib":
@@ -668,12 +681,16 @@ class Camera:
         """One 16-bit PNG depth frame (mm), aligned to the colour camera. Written only while recording."""
         if not self.a.video:
             self._ready()  # no video recorded: the first depth frame is the start
+        if self.nav is not None and self.nav.active:
+            self.nav.feed_depth(png, t)
         if self.rec.active:
             self._to_rec(("depth", self.rec.path, png, t))
 
     def on_imu(self, batch) -> None:
         """The OAK's accelerometer (m/s²) and gyro (rad/s), in the camera's IMU frame (see calibration), while
         recording."""
+        if self.nav is not None and self.nav.active:
+            self.nav.feed_imu(batch)
         if self.rec.active:
             self._to_rec(("imu", self.rec.path, batch))
 
@@ -727,7 +744,7 @@ class Camera:
     def _ready(self) -> None:
         """A waiting recording starts at the first frame it will keep, once the camera runs what it needs."""
         if self.rec_pending and self.profile is not None \
-                and (self.profile["colour"], self.profile["depth"]) == self.want():
+                and (self.profile["colour"], self.profile["depth"], self.profile["nav"]) == self.want():
             self.rec_pending = False
             self._start_recording()
             self.log(f"Camera ready after {time.monotonic() - self.pending_since:.1f} s: recording")
@@ -742,6 +759,8 @@ class Camera:
             image_from_camera=K, resolution=size, camera_xyz=rr.ViewCoordinates.RDF, image_plane_distance=0.3))
         if calib_json:
             self.rec.set_static("calibration", rr.TextDocument(calib_json, media_type="text/plain"))
+        if self.nav is not None:
+            self.nav.feed_calib(K, size, calib_json)
 
 
 # --------------------------------------------------------------------------------------------- driving
@@ -767,6 +786,9 @@ class Drive:
         self.sends, self.send_rate, self.rate_t = 0, 0.0, time.monotonic()
         self.fs_events = 0
         self.prev_fs = False
+        self.nav = None              # nav.NavLink: drives when navigating and nobody holds a key
+        self.auto = False            # the last command came from navigation
+        self.tel_seen = 0.0
         self.thread = threading.Thread(target=self._loop, daemon=True, name="drive")
         self.thread.start()
 
@@ -819,6 +841,19 @@ class Drive:
             self.dir = (max(-1.0, min(1.0, y)), max(-1.0, min(1.0, x)))
         y = self.dir[0] * self.speed
         x = self.dir[1] * self.speed * self.a.turn
+        human = bool(y or x)
+        auto = None
+        if self.nav is not None and self.nav.active:
+            if self.rover.tel_t != self.tel_seen:  # arm state and IMU for navigation
+                self.tel_seen = self.rover.tel_t
+                self.nav.feed_board(self.rover.tel, self.rover.tel_t)
+            auto = self.nav.drive_command(now)
+            if auto is not None and human:  # a person drives: navigation lets go of its goal
+                self.nav.takeover("driven from the Jetson's page")
+                auto = None
+        if auto is not None:
+            y, x = auto
+        self.auto = auto is not None
         if y or x:
             self.moving_until = now + 0.3
         sent = False
@@ -848,9 +883,9 @@ class Drive:
 # --------------------------------------------------------------------------------------------- web server
 
 class App:
-    def __init__(self, args, rover, drive, cam, rec, log, live):
-        self.a, self.rover, self.drive, self.cam, self.rec, self.log, self.live = \
-            args, rover, drive, cam, rec, log, live
+    def __init__(self, args, rover, drive, cam, rec, log, live, nav):
+        self.a, self.rover, self.drive, self.cam, self.rec, self.log, self.live, self.nav = \
+            args, rover, drive, cam, rec, log, live, nav
         self.sockets = {}  # ws -> {"id", "log_seq"}
         self.next_id = 0
         self.loop = None
@@ -875,7 +910,8 @@ class App:
         return {
             "t": "state",
             "rover": {"connected": r.connected, "port": r.port, "hz": round(r.tel_hz_seen, 1), "tel": t},
-            "drive": {"cmd": d.cmd, "dir": d.dir, "speed": d.speed, "latch": d.latch,
+            "nav": self.nav.page_status(),
+            "drive": {"cmd": d.cmd, "dir": d.dir, "speed": d.speed, "latch": d.latch, "auto": d.auto,
                       "rate": round(d.send_rate, 1), "gap": round(d.worst_gap() * 1000),
                       "failsafe": d.fs_events, "target": self.a.rate,
                       "drivers": sum(1 for k, _ in d.clients.values() if k)},
@@ -917,18 +953,47 @@ class App:
         return {"t": "host", "rec": rec.active, "pend": c.rec_pending,
                 "secs": int(time.monotonic() - rec.started) if rec.active else 0,
                 "cam": cam, "depth": bool((c.profile or {}).get("depth")), "msg": c.status[:60],
-                "file": os.path.basename(rec.path) if rec.active and rec.path else ""}
+                "file": os.path.basename(rec.path) if rec.active and rec.path else "",
+                "nav": self.nav.board_status()}
 
     def from_board(self, m: dict) -> None:
         """A message from the board that teleop.Rover doesn't handle itself (serial thread)."""
         if m.get("t") == "host_cmd" and m.get("k") == "rec" and self.loop is not None:
             self.loop.call_soon_threadsafe(self.board_rec, str(m.get("v", "toggle")), str(m.get("from", "")))
+        elif m.get("t") == "host_cmd" and m.get("k") == "nav" and self.loop is not None:
+            self.loop.call_soon_threadsafe(self.board_nav, m)
 
     def board_rec(self, v: str, src: str) -> None:
         busy = self.rec.active or self.cam.rec_pending
         if v == "toggle" or (v == "start" and not busy) or (v == "stop" and busy):
             self.log(f"Recording {'stop' if busy else 'start'} from the rover's {src or 'board'} page")
             self.cam.toggle_record()
+
+    def board_nav(self, m: dict) -> None:
+        """Navigation from the board: its page's Nav button, or a code block's host.send("nav", ...)."""
+        v, src = str(m.get("v", "toggle")), str(m.get("from", "")) or "board"
+        where = {"script": "a code block on the rover", "button": "the rover's button"}.get(src, f"the rover's {src} page")
+        if v in ("start", "stop", "toggle"):
+            if v == "toggle":
+                v = "stop" if self.nav.active else "start"
+            if v == "start" and not self.cam.enabled:
+                self.log("Navigation needs the camera: turn it on first", "w")
+                return
+            self.log(f"Navigation {v} from {where}")
+            self.nav.command(v)
+            self.cam.wake.set()
+        elif v in ("home", "clear"):
+            self.log(f"Navigation: {'go home' if v == 'home' else 'cancel the goal'} from {where}")
+            self.nav.command(v)
+            self.cam.wake.set()
+        elif v == "goto":
+            try:
+                x, y = float(m.get("x", 0)), float(m.get("y", 0))
+            except (TypeError, ValueError):
+                return
+            self.log(f"Navigation: go {x:g} m ahead, {y:g} m left, from {where}")
+            self.nav.command("goto", x=x, y=y)
+            self.cam.wake.set()
 
     async def host_loop(self):
         """Tell the board (and so its web page) what the camera and recording are doing."""
@@ -993,6 +1058,8 @@ class App:
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
         if "out" in changed:
             self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
+        if "nav_speed" in changed or "nav_explore" in changed:
+            self.nav.set_options(speed=self.a.nav_speed, explore=self.a.nav_explore)
         self.settings_seq += 1
         saved = self.save()
         cam_changed = [k for k in CAMERA_KEYS if k in changed]
@@ -1038,6 +1105,19 @@ class App:
             self.cam.toggle_record()
         elif k == "marker":
             self.rec.marker()
+        elif k == "nav":
+            op = v.get("op") if isinstance(v, dict) else v
+            if op in ("start", "toggle") and not self.nav.active and not self.cam.enabled:
+                self.log("Navigation needs the camera: turn it on first", "w")
+                return
+            if op == "goal" and isinstance(v, dict):
+                try:
+                    self.nav.command("goal", x=float(v["x"]), y=float(v["y"]))
+                except (KeyError, TypeError, ValueError):
+                    return
+            elif op in ("start", "stop", "toggle", "home", "clear"):
+                self.nav.command(op)
+            self.cam.wake.set()
         elif k == "camera":
             if v == "restart":
                 self.cam.restart()
@@ -1187,6 +1267,14 @@ class App:
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"',
                                                "Content-Type": "application/octet-stream"})
 
+    async def navmap(self, request):
+        """The navigation map as a picture; X-Nav-Map says where it sits in the map frame."""
+        png, meta = self.nav.map_png, self.nav.map_meta
+        if png is None or meta is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=png, content_type="image/png",
+                            headers={"Cache-Control": "no-store", "X-Nav-Map": json.dumps(meta)})
+
     async def index(self, request):
         return web.FileResponse(os.path.join(WEB, "index.html"), headers={"Cache-Control": "no-cache"})
 
@@ -1227,7 +1315,13 @@ def main() -> None:
                     help="colour camera focus: calib (locked at the calibrated lens position, default), auto "
                          "(autofocus, can hunt and blur), or a lens position 0-255 (bigger = closer)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
-                    help="camera position on the rover, m (x forward, y left, z up), for the 3D view")
+                    help="camera position on the rover, m (x forward, y left, z up), for the 3D view and navigation")
+    ap.add_argument("--nav-speed", type=float, default=0.35,
+                    help="navigation: drive command when going straight, 0.1-1 (default 0.35)")
+    ap.add_argument("--nav-explore", action=argparse.BooleanOptionalAction, default=True,
+                    help="navigation may plan through places it hasn't seen yet (default on; --no-nav-explore keeps "
+                         "it on floor it has seen)")
+    ap.add_argument("--nav-fps", type=float, default=15, help="navigation's camera frames per second (default 15)")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
@@ -1253,7 +1347,9 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    app_state = App(args, rover, drive, cam, rec, log, live)
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.nav_speed, "explore": args.nav_explore})
+    cam.nav = drive.nav = nav
+    app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
     async def on_startup(app):
         loop = asyncio.get_running_loop()
@@ -1275,6 +1371,7 @@ def main() -> None:
         for _ in range(3):
             rover.send({"t": "stop"})
         rover.send({"t": "disarm"})
+        nav.stop()
         rec.stop()
         cam.stop()
 
@@ -1283,6 +1380,7 @@ def main() -> None:
     app.router.add_get("/ws", app_state.ws)
     app.router.add_get("/live", app_state.live_ws)
     app.router.add_get("/api/recordings", app_state.api_recordings)
+    app.router.add_get("/api/navmap.png", app_state.navmap)
     app.router.add_get("/recordings/{name}", app_state.download)
     app.router.add_static("/static/", WEB)
     app.on_startup.append(on_startup)

@@ -8,7 +8,9 @@ The OAK is asked for as little as possible, because every job costs it power:
     ONE H.264 encoder. The same frames are recorded and shown in the browser; nothing else is scaled or encoded;
   - only when pf["depth"] (teleop_web asks for it only while recording): the two mono cameras and stereo depth;
   - its IMU (if it has one), accelerometer and gyro at 200 Hz: tiny, and on the camera's own clock, which is what
-    visual-inertial SLAM wants. The parent only keeps it while recording.
+    visual-inertial SLAM wants. The parent only keeps it while recording or navigating;
+  - only when pf["nav"] (navigation on): a second, small colour output, 640x360 NV12 at pf["nav_fps"], sent raw
+    for the SLAM in nav.py (decoding the big H.264 stream would cost the Jetson far more).
 
 One call to run() is one camera session with one set of settings. Everything goes back to the parent as tuples on
 `out` (a multiprocessing queue):
@@ -16,6 +18,7 @@ One call to run() is one camera session with one set of settings. Everything goe
     ("log", text, level)                 a line for the log
     ("video", bytes, is_keyframe, t)     one H.264 frame (t: host monotonic seconds)
     ("depth", png_bytes, t)              one 16-bit PNG depth frame (mm), aligned to the colour camera
+    ("nav", nv12_bytes, w, h, t)          one small raw colour frame for navigation
     ("imu", [[t, ax, ay, az, gx, gy, gz], ...])   IMU samples (m/s², rad/s), a batch at a time
     ("calib", K, [w, h], calib_json)     once: the depth image's pinhole, and the OAK's calibration
     ("fps", {"video": f, "depth": f})    once a second
@@ -26,6 +29,7 @@ import signal
 import time
 
 DEPTH_SIZE = (640, 360)  # 16:9 like the colour camera, from the 640x480 mono pair
+NAV_SIZE = (640, 360)    # navigation's own small colour frames (raw NV12), the depth's size
 
 
 def run(pf: dict, bitrate: int, out, stop, *_) -> None:
@@ -65,6 +69,7 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
     size = tuple(pf["rec"])
     depth_on = bool(pf.get("depth"))
     colour_on = pf.get("colour", True)
+    nav_on = bool(pf.get("nav"))
     if depth_on:
         import cv2
     calib = None
@@ -86,8 +91,8 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
     imu_on = pf.get("imu", True) and bool(imu_name) and imu_name.upper() != "NONE"
     frames = 0
     with dai.Pipeline(device) as p:
-        vq = dq = None
-        if colour_on:
+        vq = dq = nq = None
+        if colour_on or nav_on:
             cam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
             # Small frame pools: a 4K NV12 frame is 12 MB, and the OAK's memory is shared by everything below.
             cam.setRawNumFramesPool(2)
@@ -109,6 +114,7 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 cam.initialControl.setManualFocus(lens)
                 _put(out, ("log", f"Camera: focus locked at lens position {lens}"
                                   + (" (as calibrated)" if focus == "calib" else ""), "i"))
+        if colour_on:
             rgb = cam.requestOutput(size, dai.ImgFrame.Type.NV12, fps=fps)  # the one and only colour output
             venc = p.create(dai.node.VideoEncoder).build(rgb, frameRate=fps,
                                                          profile=dai.VideoEncoderProperties.Profile.H264_MAIN,
@@ -118,6 +124,12 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             venc.setMaxOutputFrameSize(3 * 1024 * 1024)  # a 4K keyframe at 20 Mbit/s is well under 1 MB
             # Never block the OAK: about a second of video.
             vq = venc.out.createOutputQueue(maxSize=max(8, int(fps)), blocking=False)
+        if nav_on:  # same camera, same crop (16:9), so the depth and the calibration's pinhole line up with it
+            try:
+                small = cam.requestOutput(NAV_SIZE, dai.ImgFrame.Type.NV12, fps=pf.get("nav_fps", 15))
+            except Exception:  # an output can't run slower than the sensor here: take every frame
+                small = cam.requestOutput(NAV_SIZE, dai.ImgFrame.Type.NV12)
+            nq = small.createOutputQueue(maxSize=2, blocking=False)  # only the newest matters
         if depth_on:
             dfps = pf["depth_fps"]
             left = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B).requestOutput((640, 480), fps=dfps)
@@ -142,11 +154,13 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
         p.start()
         _put(out, ("status", name))
         what = ([f"{size[0]}x{size[1]} H.264 at {fps:g} fps"] if colour_on else []) \
+            + ([f"navigation frames {NAV_SIZE[0]}x{NAV_SIZE[1]} at {pf.get('nav_fps', 15):g} fps"] if nav_on else []) \
             + ([f"depth {DEPTH_SIZE[0]}x{DEPTH_SIZE[1]} at {pf['depth_fps']:g} fps"] if depth_on else []) \
             + ([f"IMU {imu_name} at 200 Hz"] if imu_on else [])
         _put(out, ("log", "Camera: " + ", ".join(what), "i"))
         offset = None
         counts = ({"video": 0} if colour_on else {}) | ({"depth": 0} if depth_on else {}) \
+            | ({"nav": 0} if nav_on else {}) \
             | ({"imu": 0} if imu_on else {})
 
         def stamp(msg) -> float:  # host-synced clock; same as time.monotonic() on Linux
@@ -168,6 +182,11 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 # The recording must not lose frames: wait (briefly) for room rather than drop.
                 _put(out, ("video", bytes(f.getData()), f.getFrameType() == dai.EncodedFrame.FrameType.I,
                            stamp(f)), wait=1.0)
+            if nq is not None:
+                for f in nq.tryGetAll():
+                    got = True
+                    counts["nav"] += 1
+                    _put(out, ("nav", bytes(f.getData()), f.getWidth(), f.getHeight(), stamp(f)))  # dropped if full
             if dq is not None:
                 for f in dq.tryGetAll():
                     got = True

@@ -77,6 +77,9 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   passes the tap to the Jetson over the USB cable (`rec` → `host_cmd`), and the Jetson reports back twice a second
   (`host`). If the Jetson stops answering, the chip greys out to *Jetson · not responding* within 3 s. Older
   firmware just doesn't show the chip; the Log here says once that it needs flashing.
+- **Navigation:** *Navigate* panel, `n` to turn it on, then tap the map to send the rover there; `h` drives back to
+  where navigation started. The rover's own page has a *Nav* chip for it too. See
+  [Navigation](#navigation-go-to-a-point-navpy) below.
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
   becomes downloadable once it's saved.
@@ -117,7 +120,7 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
   keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
-  `--depth-fps 15`, `--no-video`, `--no-depth`,
+  `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--nav-speed 0.35`, `--no-nav-explore`,
   `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
@@ -135,6 +138,89 @@ the same code as the OAK, watched in WebKit. Results: the camera stayed off unti
 recording verified clean. A very slow viewer skipped to keyframes without the server buffering anything. Drive
 commands went out every 50 ms. When the camera process was made to abort (as depthai does), the page and driving
 carried on. The OAK pipeline itself is not yet tested on hardware.
+
+## Navigation: go to a point (`nav.py`)
+
+The rover finds its way to a point you pick, around whatever is in the way, using only the OAK: its stereo depth
+and its IMU, through the same visual SLAM as [`vslam.py`](#3d-map-and-path-from-a-recording-vslampy).
+
+**Using it**
+
+1. Start `teleop_web.py` as usual and open its page. Arm the rover (`g`, or hold *arm* on the rover's own page).
+2. Turn navigation on: **`n`**, *start navigation* in the *Navigate* panel, the **Nav** chip on the rover's own page
+   (the ESP's), or a code block (`host.send("nav", "start")`). The OAK restarts with depth and a small extra
+   stream for navigation; a few seconds later the panel shows *mapping* and a map starts to grow as the camera
+   sees the floor and the walls. Where navigation started is the map's origin: x straight ahead, y to the left.
+3. **Tap the map** where the rover should go. It plans a path (the dashed blue line) and drives there, replanning
+   every second. *back to start* (`h`) drives back to where navigation started. *cancel goal* stops it. Drag to
+   look around the map, the wheel or ＋ / － to zoom, ◎ to follow the rover again.
+4. From the rover's own page or a code block, `host.send("nav", "goto", 3, 0)` goes 3 m ahead and
+   `host.send("nav", "home")` goes back. The *Jetson navigation buttons* example on its Code page puts those on
+   the Lights page and colours the front strip by what navigation is doing.
+
+Navigation drives only while the rover is armed, and **lets go of its goal as soon as a person drives**: a key or
+the pad on this page, or the rover's own page. It also stops, and says why in the panel, when:
+- it **can't see enough** to know where it is (blank wall, dark, camera covered) for more than 0.5 s: *lost*. It
+  goes on once it sees features again;
+- something is **closer than 40 cm in front**, in the latest depth frame, whatever the map says: *blocked*. It
+  replans around it once it's in the map;
+- there's **no way through** what it has mapped: *blocked*;
+- the board is **e-stopped** (goal dropped) or **disarmed** (*waiting: arm the rover to go*);
+- the commands stop arriving: the board's own failsafe stops the motors after 0.5 s.
+
+**How it works** (once per camera frame, about 10 a second on the Jetson; `nav.py` explains each step)
+
+1. **Where am I.** vslam.py's tracker: ORB features on a 640x360 colour frame, put in 3D with the stereo depth,
+   matched against recent keyframes (PnP + RANSAC), with the OAK's gyro predicting the rotation and its
+   accelerometer keeping gravity down.
+2. **What's in the way.** Five times a second, a depth frame becomes points around the rover. Points at floor
+   height are floor, points from 6 cm above the floor to the rover's height (30 cm) are obstacles, anything higher
+   (table tops) is passed under. The rays from the camera to them mark the space in between as free. All of it goes
+   into an occupancy grid (5 cm cells) that remembers what was seen and forgets what moved away. The camera's
+   height above the floor is measured from the depth (19-20 cm on the test drives).
+3. **Which way.** A* on that grid at 10 cm, with everything within the rover's radius (24 cm) of an obstacle off
+   limits and cells near obstacles dearer, so it keeps to the middle of a corridor. Places it hasn't seen yet are
+   allowed at a higher cost, so it can head for a goal beyond what it has mapped (*Settings → navigation* can
+   forbid that).
+4. **Drive.** Pure pursuit: aim at a point 0.5 m along the path, turn on the spot when that's more than 50° off to
+   one side. There are no wheel encoders: only the camera's pose closes the loop.
+
+**Before the first run**
+
+- **Measure where the camera sits** on the rover and pass it: `--cam-xyz 0.15 0 0.10` (m: forward, left, up from
+  the rover's middle). The camera's height above the floor is found on its own.
+- **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward. Tap one to the
+  left: the rover should turn left (it sends the same `drive` commands as the keys: `x` > 0 turns right).
+- **Speed:** *Settings → navigation → speed* (default 35 % of full). Start slow in an open space with the e-stop
+  to hand. If the rover doesn't turn on the spot at all, raise `min_turn` in `OPTIONS` at the top of `nav.py`
+  (skid steer needs a push to start turning); if it overshoots its turns, lower `k_turn`.
+
+**What it can't do (yet)**
+
+- **The map lives in memory.** Turning navigation off forgets it; every start is a new map with a new origin.
+- **No loop closure.** On long drives the map slowly drifts, so coming back after 50 m, the walls of the first
+  pass and the second may not line up exactly. Goals are best within a few tens of metres.
+- **Blind spots.** The OAK-D Lite sees depth from about 35 cm, and the floor from about 0.5 m in front. Something low
+  that appears right in front (a foot, a cable) can be missed; things seen from further away stay in the map.
+  Glass, mirrors, black or very thin things give no depth.
+- **Not yet run on the rover.** Tested on a Mac: offline on the corridor recording, and live through
+  `teleop_web.py` with a software camera replaying that recording in real time and a simulated board. Tracking
+  took 10-18 ms a frame there; the Jetson's CPU is slower, which is why it tracks the newest frame and drops the
+  rest. The panel shows the ms per frame.
+
+**Try it on a recording.** `nav.py` replays a drive through the same code, then plans a way back to the start and
+simulates driving it:
+
+```
+python nav.py ~/Downloads/teleop_20261209_205214.rrd            # opens Rerun: map, path, simulated drive
+python nav.py FILE.rrd --goal 5 -20                              # plan to this point instead (m, map frame)
+python nav.py FILE.rrd --map FILE_navmap.npz --goal 5 -20        # re-plan on the saved map, no replay
+```
+
+It writes `FILE_nav.png` (the map from above with the path) and `FILE_navmap.npz` (the grid). On the 2-minute
+corridor drive (about 75 m with two turns) it tracked every frame at 10 per second, measured the camera at 19 cm
+above the floor, and planned the 70 m way back through the corridor in 50 ms. With a box dropped into the
+corridor the path went round it.
 
 ## Setup (once, on the Jetson)
 
@@ -239,10 +325,13 @@ again later), `FILE_map.ply` (the fused cloud, for MeshLab / CloudCompare / Blen
 
 It's RGB-D visual odometry with the IMU: ORB features on the colour video, put into 3D with the stereo depth,
 each frame's pose solved against the last few keyframes, and the IMU (the OAK's own when the file has it, else
-the BNO055) predicting the rotation, keeping gravity down, and carrying the pose over blurred frames. On the
-first test drive (57 s, ~31 m around an office) vision tracked 93% of frames. There's no loop closure, so a long
-drive drifts a little (there, ~0.3 m in height). Options: `--imu oak|bno|none`, `--voxel 0.03`, `--kf-dist`,
-`--no-viewer`, `-h` for all.
+the BNO055) predicting the rotation, keeping gravity down, and carrying the pose over blurred frames. A keyframe's
+depth may be up to 35 ms from its colour frame (the two cameras aren't synchronised); the IMU's rotation in
+between is corrected for. Vision tracked 98% of the frames of the office drive (57 s, ~31 m) and 99% of the
+corridor drive (2 min, ~75 m). There's no loop closure, so a long drive drifts a little. Options:
+`--imu oak|bno|none`, `--voxel 0.03`, `--kf-dist`, `--every 3` and `--feat-width 640` (track like the Jetson does
+for navigation), `--no-viewer`, `-h` for all. [`nav.py`](#navigation-go-to-a-point-navpy) uses the same tracker
+live.
 
 ### The video says "failed to decode" / "can't find ffmpeg"
 

@@ -252,3 +252,19 @@ kbd {
   .file { grid-template-columns: 36px minmax(0, 1fr) auto; }
   .file .size { display: none; }
 }
+
+/* ------------------------------------------------------------ navigation */
+.nav-badge { margin-left: 8px; vertical-align: 2px; }
+.navmap { position: relative; aspect-ratio: 16 / 10; border-radius: 16px; overflow: hidden; background: #1b1e22;
+  margin-bottom: 10px; touch-action: none; }
+.navmap canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+.nav-empty { position: absolute; inset: 0; }
+.nav-zoom { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; }
+.btn.small { padding: 2px 0; width: 34px; font-size: 16px; line-height: 26px; margin: 0; }
+.btn.small.on { background: #e3f8ef; border-color: #bfeed9; color: #148a5c; }
+.nav-legend { position: absolute; left: 10px; bottom: 8px; font-size: 11.5px; color: #c9c4da; display: flex;
+  align-items: center; gap: 4px 10px; flex-wrap: wrap; pointer-events: none; }
+.nav-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: -6px; }
+.lg-free { background: #424a52; } .lg-occ { background: #ebebeb; } .lg-margin { background: #6e3034; }
+.lg-path { background: #3caaff; } .lg-trail { background: #e63c32; }
+.btn.navon { background: #ffeef1; border-color: #ffc9d2; color: #d2334c; box-shadow: 0 3px 0 #ffc9d2; }
