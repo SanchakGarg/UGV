@@ -54,7 +54,9 @@ since the last forwarded position.
 - Nothing in `pos` touches the motors, the hold or the settings.
 
 The ProxiMesh repository's `platform/ros2/proximesh_ros` package is the Jetson side. It uses the Glyph's USB-C port, a
-separate JSON link, so the J6 UART to the Jetson's own software is not shared.
+separate JSON link, so the J6 UART to the Jetson's own software is not shared. While `jetson/teleop.py` or
+`teleop_web.py` holds that port, run teleop with `--mesh-relay` and the package with `glyph_link:=relay`: teleop
+then carries `pos` and `status` for it (see [`jetson/README.md`](../jetson/README.md)).
 
 ## Wi-Fi channel
 
