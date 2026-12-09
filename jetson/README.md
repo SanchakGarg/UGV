@@ -43,8 +43,11 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   There's no second resolution and no JPEG encoder. The browser plays the **same 4K H.264 frames** that get
   recorded: the Jetson repackages them as fragmented MP4 (no decoding or re-encoding, needs `pip install av`), and
   the browser decodes them itself (Media Source Extensions: Chrome, Edge, Firefox, Safari, iPhone on iOS 17.1+).
-  Starting or stopping a recording restarts the camera to add or drop depth, so the view pauses for a few seconds
-  and the video in the recording starts at the first keyframe after that.
+  Starting or stopping a recording restarts the camera to add or drop depth, so the view pauses for a few seconds.
+- **`r` waits for the camera.** The camera may be resting or need that restart, which takes a few seconds, so `r`
+  shows *waiting for camera…* and the file opens at the camera's first keyframe. Every recording starts with video
+  and depth, never with seconds of telemetry only. Press `r` again to cancel. If the camera isn't up within
+  20 s, the recording starts anyway without video, and the Log says so.
 - **Nothing waits on anything else.** A browser on a slow link skips ahead to the next keyframe (one a second)
   instead of falling behind. The live view needs about the bitrate (20 Mbit/s by default) from the network; lower
   it in Settings for a weak Wi-Fi link. The recording is written on its own thread, and drive commands go out on

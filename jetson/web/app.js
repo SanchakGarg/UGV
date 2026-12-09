@@ -244,7 +244,7 @@ function renderRecBadge() {
     b.textContent = `● REC ${mmss(st.rec.secs)}`;
   } else {
     b.className = "rec-badge off";
-    b.textContent = st.rec.saving ? "◌ saving…" : "○ not recording";
+    b.textContent = st.rec.saving ? "◌ saving…" : st.rec.pending ? "⏳ camera starting…" : "○ not recording";
   }
 }
 
@@ -337,7 +337,8 @@ function renderDrive() {
     `<span class="${rttCls}">link ${rtt == null ? "–" : rtt.toFixed(0) + " ms"}</span>`;
 
   const recBtn = $("btnRec");
-  recBtn.innerHTML = st.rec.active ? "■ stop &amp; save <kbd>r</kbd>" : "● start recording <kbd>r</kbd>";
+  recBtn.innerHTML = st.rec.active ? "■ stop &amp; save <kbd>r</kbd>"
+    : st.rec.pending ? "⏳ waiting for camera… (cancel) <kbd>r</kbd>" : "● start recording <kbd>r</kbd>";
   recBtn.classList.toggle("on", st.rec.active);
 }
 
@@ -398,7 +399,9 @@ function renderRecording() {
     $("recHead").innerHTML = `<span class="bad strong">${blink ? "●" : "○"} RECORDING</span>&nbsp;&nbsp;` +
       `<span class="strong num">${mmss(r.secs)}   ${r.mb.toFixed(1)} MB   ${(r.mb / Math.max(1, r.secs)).toFixed(1)} MB/s</span>`;
   } else {
-    $("recHead").innerHTML = r.saving ? `<span class="warn">◌ saving…</span>` : `<span class="dim strong">○ not recording</span>`;
+    $("recHead").innerHTML = r.saving ? `<span class="warn">◌ saving…</span>`
+      : r.pending ? `<span class="warn strong">⏳ starts when the camera is ready…</span>`
+      : `<span class="dim strong">○ not recording</span>`;
   }
   $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
   $("recFile").title = r.path || r.outdir;

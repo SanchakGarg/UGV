@@ -388,6 +388,8 @@ class Camera:
         self.q = None
         self.wake = threading.Event()
         self.restart_req = False
+        self.rec_pending = False  # "r" pressed: the recording opens at the camera's first keyframe
+        self.pending_since = 0.0
         import multiprocessing as mp
         self.ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
         # recording state, only touched by the manager thread
@@ -425,7 +427,7 @@ class Camera:
         """None: camera not needed. Otherwise whether it needs depth (only while recording)."""
         if not self.enabled:
             return None
-        if self.rec.active:
+        if self.rec.active or self.rec_pending:
             return bool(self.a.depth and self.ladder_step()["depth_ok"])
         if self.live.wanted():
             return False
@@ -441,6 +443,30 @@ class Camera:
             self.level = 0
         self.log("Camera allowed" if on else "Camera off")
         self.wake.set()
+
+    START_WAIT = 20.0  # s to wait for the camera before recording without it
+
+    def toggle_record(self) -> None:
+        """`r`: stop a recording, or start one once the camera is up, so the file begins with video (the camera may
+        be resting, or need a restart to add depth: that takes a few seconds)."""
+        if self.rec.active or self.rec.saving:
+            self.rec.toggle()
+        elif self.rec_pending:
+            self.rec_pending = False
+            self.log("Recording cancelled (the camera wasn't ready yet)")
+        elif not self.enabled:
+            self.rec.start()  # no camera: telemetry only, straight away
+        else:
+            self.pending_since = time.monotonic()
+            self.rec_pending = True
+            self.log("Recording starts as soon as the camera is ready…")
+            self.wake.set()
+
+    def _check_pending(self) -> None:
+        if self.rec_pending and time.monotonic() - self.pending_since > self.START_WAIT:
+            self.rec_pending = False
+            self.log(f"Camera not ready after {self.START_WAIT:g} s: recording without video", "w")
+            self.rec.start()
 
     def restart(self) -> None:
         """Asks the camera thread to restart the camera: only that thread touches the child process."""
@@ -495,6 +521,7 @@ class Camera:
 
     def _manage(self) -> None:
         while self.running:
+            self._check_pending()
             want = self.want()
             if want is None:
                 self.status = "idle" if self.enabled else "off"
@@ -505,6 +532,7 @@ class Camera:
             self._spawn(want)
             started, frames, err, planned = time.monotonic(), 0, None, False
             while True:
+                self._check_pending()
                 if not self.running or self.restart_req or self.want() != want:
                     planned = True  # no longer needed, needed differently (depth), or restarted from the page
                     break
@@ -555,6 +583,7 @@ class Camera:
                 self.log(f"Camera: trying lighter settings ({nxt['why']}): {nxt['size'][0]}x{nxt['size'][1]}, "
                          f"{nxt['fps']:g} fps", "w")
             self.wake.wait(3)  # give the OAK time to reboot
+            self._check_pending()
             self.wake.clear()
         self._kill()
 
@@ -567,6 +596,11 @@ class Camera:
 
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
         """One encoded frame: to the live view if anyone watches, and to the .rrd while recording."""
+        if self.rec_pending and keyframe and self.profile is not None \
+                and self.profile["depth"] == self.want():  # the camera is up, with depth if wanted: go
+            self.rec_pending = False
+            self.rec.start()
+            self.log(f"Camera ready after {time.monotonic() - self.pending_since:.1f} s: recording")
         self.live.feed(data, keyframe, t, self.profile["rec"] if self.profile else self.a.record_size)
         if not self.rec.active:
             self.video_path = None
@@ -748,7 +782,7 @@ class App:
                 "viewers": len(self.live.clients)},
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
-                    "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
+                    "pending": self.cam.rec_pending, "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
                     "video": self.cam.video_frames if rec.active else 0,
                     "depth": self.cam.depth_frames if rec.active and self.cam.depth_path == rec.path else 0},
             "clients": len(self.sockets),
@@ -855,7 +889,7 @@ class App:
                 d.latched = (0.0, 0.0)
             self.log(f"latch mode {'on' if d.latch else 'off'}")
         elif k == "rec":
-            self.rec.toggle()
+            self.cam.toggle_record()
         elif k == "marker":
             self.rec.marker()
         elif k == "camera":
@@ -1043,7 +1077,7 @@ def main() -> None:
         loop.add_signal_handler(signal.SIGHUP, hangup)
         app["bcast"] = asyncio.create_task(app_state.broadcast())
         if args.record:
-            rec.start()
+            cam.toggle_record()  # waits for the camera, like pressing r
 
     async def on_shutdown(app):
         drive.running = False
