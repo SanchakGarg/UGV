@@ -875,11 +875,16 @@ async function loadMapList() {
 function renderMaps(n, on) {
   if (st.maps_seq !== maps.seq && !maps.busy) { maps.seq = st.maps_seq; loadMapList(); }
   const name = n.map_name;
+  const fixAge = n.fix_age == null ? "" : n.fix_age < 2 ? '<span class="ok">● on the map</span> · '
+    : `<span class="warn">● no match with the map for ${Math.round(n.fix_age)} s (off the mapped part?)</span> · `;
   $("navMapName").innerHTML = !on ? '<span class="dim">load a saved one, or start a new one</span>'
-    : `${name ? `<b>${name}</b>` : "new map"} · ` + (n.located === false
+    : `${name ? `<b>${name}</b>` : "new map"}${n.fixed ? " 🔒" : ""} · ` + (n.located === false
       ? '<span class="warn">finding where it is on it…</span>'
+      : n.fixed ? `${fixAge}<span class="dim">fixed: only finds itself on it · ${n.fixes} drift fixes</span>`
       : `<span class="dim">${n.fixes ? `${n.fixes} drift fixes · ` : ""}${n.saved
         ? `saved ${fmtAgo(n.saved)}, press 💾 again to keep what's new` : "not saved until you press 💾"}</span>`);
+  $("btnMapFix").innerHTML = n.fixed ? "🔓 map again" : "🔒 fix map";
+  $("btnMapFix").disabled = !on || !n.map;
   $("btnMapLoad").disabled = !maps.list.length;
   $("btnMapSave").disabled = !on || n.located === false;
   $("btnMapHere").classList.toggle("hidden", !(on && n.located === false));
@@ -899,6 +904,7 @@ $("btnMapSave").onclick = () => {
   if (name) cmd("nav", { op: "save", name });
 };
 $("btnMapHere").onclick = () => cmd("nav", "here");
+$("btnMapFix").onclick = () => cmd("nav", { op: "fix", on: !(st.nav && st.nav.fixed) });
 $("navGotoForm").onsubmit = (e) => {
   e.preventDefault();
   const x = parseFloat($("navAhead").value) || 0, y = parseFloat($("navLeft").value) || 0;

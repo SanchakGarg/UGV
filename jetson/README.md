@@ -196,7 +196,8 @@ A map can be kept and used again, so the rover doesn't have to explore a place e
   `~/ugv_maps/NAME.npz` (`--maps` changes the folder). Saving again under the same name adds what's new. Turning
   navigation off also saves it as **last-session**, so nothing is lost by accident.
 - **Load:** pick a map in the list under the Navigate panel and press *📂 load*. Navigation starts (if it was off)
-  with that map, and the panel says *locating…*: the rover doesn't know where it is on the map yet.
+  with that map, **fixed** (below), and the panel says *locating…*: the rover doesn't know where it is on the map
+  yet.
 - **Finding itself on it:** the saved map keeps the camera's keyframes (the features it tracked, in 3D, and where
   it saw them from). It compares what the camera sees with them a few times a second and, once two looks agree
   (or one matches very clearly), it puts the rover on the map. Point the camera at a part it has seen before,
@@ -204,8 +205,22 @@ A map can be kept and used again, so the rover doesn't have to explore a place e
   along it. Taps on the map are ignored until then.
 - **📍 at the start** is the fallback: put the rover where the map was started, facing the same way, and press it.
   It's the only way for maps without keyframes (made before this version); saving such a map again adds them.
-- **While it drives on a saved map** it keeps checking against the keyframes once a second and pulls its position
-  half way back to the map each time (*drift fixes* in the panel), so the walls line up with the saved ones.
+- **While it drives on a saved map** it keeps checking against the keyframes and pulls its position half way back
+  to the map each time (*drift fixes* in the panel), so the walls line up with the saved ones.
+- **🔒 fix map: map once, then only drive on it.** Drive around once to make the map, then press *🔒 fix map*
+  (a loaded map starts fixed). From then on:
+  - the map stays as it was: the rover only finds itself on it. It checks against the map's keyframes about three
+    times a second (once a second while mapping), and if nothing matched for 3 s (it drifted further than a check
+    accepts) it searches the whole map and jumps back once two looks agree (*back on the map* in the Log). The map
+    row shows *● on the map*, or how long since the last match;
+  - obstacles that aren't on the map (a person, a box) are still seen by the depth, shown **orange**, and planned
+    around; once they're gone they fade from the map within 15-30 s. Walls of the map stay whatever the depth says;
+  - *💾 save* writes the map as it was fixed (no passing obstacles, no new keyframes).
+
+  *🔓 map again* goes back to mapping (to add a room, say), and *🔒* again fixes the bigger map. In a test replaying
+  the corridor drive on its own map with drift added to the tracker (3°/s and 3 cm/s, far worse than the real one),
+  the fixed map kept the rover within 4 cm of where it really was (median; 0.8 m at worst, while drift built up
+  before a jump back); checking once a second as before, it lost the map altogether (14 m off).
 - **Maps from recordings:** `python nav.py RECORDING.rrd --save-map corridor` (run on the Jetson, or copy the
   `RECORDING_navmap.npz` it writes to `~/ugv_maps/corridor.npz`) makes a map from a drive you recorded earlier.
 

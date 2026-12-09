@@ -75,7 +75,7 @@
           <button id="navZoomOut" class="btn small" title="zoom out">－</button>
           <button id="navFollow" class="btn small on" title="keep the rover in the middle">◎</button>
         </div>
-        <div class="nav-legend dim"><i class="lg-free"></i>floor <i class="lg-occ"></i>obstacle <i class="lg-margin"></i>too close
+        <div class="nav-legend dim"><i class="lg-free"></i>floor <i class="lg-occ"></i>obstacle <i class="lg-new"></i>new (fixed map) <i class="lg-margin"></i>too close
           <i class="lg-path"></i>path <i class="lg-trail"></i>driven</div>
       </div>
       <div class="row"><span class="k">doing</span><span id="navWhat" class="v ellip"></span></div>
@@ -97,6 +97,7 @@
         <select id="navMapSel" title="maps saved on the Jetson"><option value="">no saved maps</option></select>
         <button id="btnMapLoad" class="btn" title="start navigation on this map">📂 load</button>
         <button id="btnMapSave" class="btn" title="keep this map on the Jetson to load later">💾 save map</button>
+        <button id="btnMapFix" class="btn" title="stop changing the map: only find the rover on it (obstacles that aren't on it are still avoided)">🔒 fix map</button>
         <button id="btnMapHere" class="btn hidden" title="the rover is where this map started, facing the same way">📍 at the start</button>
       </div>
     </section>

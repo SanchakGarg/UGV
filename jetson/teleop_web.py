@@ -1266,7 +1266,12 @@ class App:
                 if op == "load" and not os.path.exists(N.map_path(self.a.maps, name)):
                     self.log(f"No saved map called {name}", "w")
                     return
-                self.nav.command(op, name=name)
+                if op == "load":
+                    self.nav.command(op, name=name, fixed=bool(v.get("fixed", True)))
+                else:
+                    self.nav.command(op, name=name)
+            elif op == "fix" and isinstance(v, dict):
+                self.nav.command("fix", on=bool(v.get("on", True)))
             elif op in ("start", "stop", "toggle", "home", "clear", "here"):
                 self.nav.command(op)
             self.cam.wake.set()
