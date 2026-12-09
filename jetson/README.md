@@ -223,6 +223,27 @@ Size at the defaults (24 fps, JPEG 90, depth on) is about 8-15 MB/s, mostly dept
 `--lossless` makes it much bigger. The Recording panel shows the live size and rate. Other options: `--fps`, `--jpeg`
 (0 = raw), `--preset ROBOTICS`, `--speed`, `--turn`. `python teleop.py -h` lists them all.
 
+### 3D map and path from a recording (`vslam.py`)
+
+On the laptop (or any PC with Python), for a recording made with video and depth on:
+
+```
+pip install numpy opencv-python av rerun-sdk
+python vslam.py teleop_20261209_170445.rrd              # opens Rerun and builds the map live
+python vslam.py teleop_20261209_170445.rrd --realtime   # ...at the speed it was driven
+```
+
+Rerun shows the map growing (a coloured point cloud per keyframe), the rover as a red dot and box drawing its
+path, the camera's picture in its frustum, and how well tracking went. It also writes `FILE_slam.rrd` (open it
+again later), `FILE_map.ply` (the fused cloud, for MeshLab / CloudCompare / Blender) and `FILE_trajectory.csv`.
+
+It's RGB-D visual odometry with the IMU: ORB features on the colour video, put into 3D with the stereo depth,
+each frame's pose solved against the last few keyframes, and the IMU (the OAK's own when the file has it, else
+the BNO055) predicting the rotation, keeping gravity down, and carrying the pose over blurred frames. On the
+first test drive (57 s, ~31 m around an office) vision tracked 93% of frames. There's no loop closure, so a long
+drive drifts a little (there, ~0.3 m in height). Options: `--imu oak|bno|none`, `--voxel 0.03`, `--kf-dist`,
+`--no-viewer`, `-h` for all.
+
 ### The video says "failed to decode" / "can't find ffmpeg"
 
 The video in a recording is H.264, exactly as the OAK made it. Rerun's desktop viewer decodes H.264 with

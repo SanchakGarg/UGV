@@ -427,12 +427,17 @@ class Camera:
         self.pending_since = 0.0
         import multiprocessing as mp
         self.ctx = mp.get_context("spawn")  # a clean interpreter: no threads or locks copied from this one
-        # recording state, only touched by the manager thread
+        # recording state, only touched by the recording thread
         self.video_path = None    # the recording the video is going into
         self.wait_key = True      # a recording starts at a keyframe, or the video can't be decoded
         self.video_frames = 0
         self.depth_path = None    # the recording the depth is going into
         self.depth_frames = 0
+        # The camera thread only reads the OAK's messages and feeds the live view; writing them into the recording
+        # happens on its own thread, so a recorder that's briefly behind can't hold up (and delay) the live view.
+        self.to_rec = queue.Queue(maxsize=self.REC_BACKLOG)
+        self.rec_backlog_max = 0
+        threading.Thread(target=self._record_loop, daemon=True, name="camera-rec").start()
         threading.Thread(target=self._manage, daemon=True, name="camera").start()
 
     # ---- what to run
@@ -473,9 +478,9 @@ class Camera:
         look like one whose video went missing."""
         with self.rec.lock:
             if self.a.video:
-                self.rec.static["camera/rgb"] = rr.VideoStream(codec=rr.VideoCodec.H264)
+                self.rec.static[("camera/rgb", "VideoStream")] = rr.VideoStream(codec=rr.VideoCodec.H264)
             else:
-                self.rec.static.pop("camera/rgb", None)
+                self.rec.static.pop(("camera/rgb", "VideoStream"), None)
         self.rec.start()
 
     def records_something(self) -> bool:
@@ -493,6 +498,7 @@ class Camera:
         self.wake.set()
 
     START_WAIT = 30.0  # s to wait for the camera (through a step down to lighter settings) before recording without
+    REC_BACKLOG = 2000  # camera messages waiting to be written (~20 s at full rate)
 
     def toggle_record(self) -> None:
         """`r`: stop a recording, or start one once the camera is up, so the file begins with video (the camera may
@@ -648,14 +654,54 @@ class Camera:
 
     # ---- frames
 
+    # Camera thread: start a waiting recording, feed the live view, and queue what's recorded (never waiting).
+
     def on_video(self, data: bytes, keyframe: bool, t: float) -> None:
         """One encoded frame: to the live view if anyone watches, and to the .rrd while recording (if video is on)."""
         if keyframe and self.a.video:
             self._ready()
         self.live.feed(data, keyframe, t, self.profile["rec"] if self.profile else self.a.record_size)
-        if not self.rec.active or not self.a.video:
-            self.video_path = None
-            return
+        if self.rec.active and self.a.video:
+            self._to_rec(("video", self.rec.path, data, keyframe, t))
+
+    def on_depth(self, png: bytes, t: float) -> None:
+        """One 16-bit PNG depth frame (mm), aligned to the colour camera. Written only while recording."""
+        if not self.a.video:
+            self._ready()  # no video recorded: the first depth frame is the start
+        if self.rec.active:
+            self._to_rec(("depth", self.rec.path, png, t))
+
+    def on_imu(self, batch) -> None:
+        """The OAK's accelerometer (m/s²) and gyro (rad/s), in the camera's IMU frame (see calibration), while
+        recording."""
+        if self.rec.active:
+            self._to_rec(("imu", self.rec.path, batch))
+
+    def _to_rec(self, item) -> None:
+        try:
+            self.to_rec.put_nowait(item)
+        except queue.Full:  # the recorder has been behind for many seconds: lose the oldest, not the live view
+            try:
+                self.to_rec.get_nowait()
+                self.rec.dropped += 1
+            except queue.Empty:
+                pass
+            self._to_rec(item)
+        self.rec_backlog_max = max(self.rec_backlog_max, self.to_rec.qsize())
+
+    # Recording thread: into the .rrd, in order.
+
+    def _record_loop(self) -> None:
+        while True:
+            item = self.to_rec.get()
+            try:
+                if item[1] != self.rec.path or not self.rec.active:
+                    continue  # that recording has stopped since
+                getattr(self, "_rec_" + item[0])(*item[2:])
+            except Exception as e:  # never let one bad sample stop the recording thread
+                self.log(f"Recording: {e}", "w")
+
+    def _rec_video(self, data: bytes, keyframe: bool, t: float) -> None:
         if self.video_path != self.rec.path:  # a new recording: wait for its first keyframe
             self.video_path, self.wait_key, self.video_frames = self.rec.path, True, 0
         if self.wait_key:
@@ -665,12 +711,7 @@ class Camera:
         self.video_frames += 1
         self.rec.write("camera/rgb", rr.VideoStream.from_fields(sample=data, is_keyframe=keyframe), t, block=True)
 
-    def on_depth(self, png: bytes, t: float) -> None:
-        """One 16-bit PNG depth frame (mm), aligned to the colour camera. Written only while recording."""
-        if not self.a.video:
-            self._ready()  # no video recorded: the first depth frame is the start
-        if not self.rec.active:
-            return
+    def _rec_depth(self, png: bytes, t: float) -> None:
         if self.depth_path != self.rec.path:  # a new recording
             self.depth_path, self.depth_frames = self.rec.path, 0
         self.depth_frames += 1
@@ -678,14 +719,10 @@ class Camera:
                                                           colormap="turbo", depth_range=[200.0, 8000.0]),
                        t, block=True)
 
-    def on_imu(self, batch) -> None:
-        """The OAK's accelerometer (m/s²) and gyro (rad/s), in the camera's IMU frame (see calibration), while
-        recording."""
-        if not self.rec.active:
-            return
-        for t, ax, ay, az, gx, gy, gz in batch:
-            self.rec.write("oak/imu/accel", rr.Scalars([ax, ay, az]), t, block=True)
-            self.rec.write("oak/imu/gyro", rr.Scalars([gx, gy, gz]), t, block=True)
+    def _rec_imu(self, batch) -> None:
+        times = [b[0] for b in batch]
+        self.rec.write_series("oak/imu/accel", times, [b[1:4] for b in batch], block=True)
+        self.rec.write_series("oak/imu/gyro", times, [b[4:7] for b in batch], block=True)
 
     def _ready(self) -> None:
         """A waiting recording starts at the first frame it will keep, once the camera runs what it needs."""
@@ -856,7 +893,8 @@ class App:
                 "viewers": len(self.live.clients)},
             "rec": {"active": rec.active, "saving": rec.saving, "path": rec.path, "outdir": rec.outdir,
                     "secs": time.monotonic() - rec.started if rec.active else 0, "mb": round(size, 1),
-                    "pending": self.cam.rec_pending, "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize(), "qmax": rec.QUEUE,
+                    "pending": self.cam.rec_pending, "markers": rec.markers, "dropped": rec.dropped, "queue": rec.q.qsize() + self.cam.to_rec.qsize(),
+                    "qmax": rec.QUEUE + self.cam.REC_BACKLOG,
                     "video": self.cam.video_frames if rec.active else 0,
                     "depth": self.cam.depth_frames if rec.active and self.cam.depth_path == rec.path else 0},
             "clients": len(self.sockets),

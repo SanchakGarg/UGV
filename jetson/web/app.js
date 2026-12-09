@@ -218,6 +218,10 @@ function renderDelay() {
   el.classList.remove("hidden");
   el.classList.toggle("warn", total > 400);
   el.textContent = `delay ~${total} ms`;
+  if (total > 400) { // say where, without hovering
+    const worst = [[s.cam, "camera → Jetson"], [s.jet, "Jetson"], [br, "browser"]].sort((a, b) => b[0] - a[0])[0];
+    el.textContent += ` (${worst[1]} ${worst[0]} ms)`;
+  }
   el.title = `camera → Jetson ${s.cam} ms · waiting on Jetson ${s.jet} ms · buffered in browser ${br} ms`
     + ` · sending ${(s.kbps / 1000).toFixed(1)} Mbit/s` + (s.skips ? ` · skipped ahead ${s.skips}× (network too slow)` : "");
   if (s.skips) el.textContent += ` · skipping (Wi-Fi too slow)`;

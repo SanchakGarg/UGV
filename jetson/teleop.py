@@ -117,7 +117,7 @@ class Recorder:
         self.markers = 0
         self.errors = 0
         self.dropped = 0
-        self.static = {}  # path -> archetype, written at the start of every recording
+        self.static = {}  # (path, archetype) -> archetype, written at the start of every recording
         threading.Thread(target=self._writer, daemon=True, name="recorder").start()
 
     @property
@@ -126,7 +126,7 @@ class Recorder:
 
     def set_static(self, path: str, obj) -> None:
         with self.lock:
-            self.static[path] = obj
+            self.static[(path, type(obj).__name__)] = obj  # a path can hold several (Transform3D + Pinhole)
             if self.rec is not None:
                 self.rec.log(path, obj, static=True)
 
@@ -141,7 +141,7 @@ class Recorder:
             self.path = os.path.join(self.outdir, datetime.now().strftime("teleop_%Y%m%d_%H%M%S.rrd"))
             rec = rr.RecordingStream("ugv_teleop")
             rec.save(self.path, default_blueprint=self.layout())
-            for path, obj in self.static.items():
+            for (path, _), obj in self.static.items():
                 rec.log(path, obj, static=True)
             self.rec, self.started, self.markers, self.dropped, self.errors = rec, time.monotonic(), 0, 0, 0
         self.recording = True
@@ -179,9 +179,28 @@ class Recorder:
         except queue.Full:
             self.dropped += 1
 
+    def write_series(self, path: str, times, values, block: bool = False) -> None:
+        """Many samples of one scalar series in one go (an IMU batch): one queue item, one call to Rerun."""
+        if not self.recording:
+            return
+        try:
+            self.q.put(("__series__", (path, times, values), 0.0), block=block, timeout=1.0 if block else None)
+        except queue.Full:
+            self.dropped += len(times)
+
     def _writer(self) -> None:
         while True:
             path, obj, t = self.q.get()
+            if path == "__series__":
+                with self.lock:
+                    if self.rec is not None:
+                        try:
+                            p, times, values = obj
+                            self.rec.send_columns(p, indexes=[rr.TimeColumn("time", timestamp=[x + WALL_OFFSET for x in times])],
+                                                  columns=rr.Scalars.columns(scalars=values))
+                        except Exception:
+                            self.errors += 1
+                continue
             if path == "__close__":
                 with self.lock:
                     rec, self.rec = self.rec, None
