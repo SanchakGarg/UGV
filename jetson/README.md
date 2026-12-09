@@ -37,10 +37,10 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   | situation | what the OAK does |
   |---|---|
   | nobody watching, not recording | nothing: the camera isn't running (it stops 10 s after the last viewer leaves) |
-  | someone watching | one output, 4K, into one H.264 encoder |
-  | recording | the same 4K H.264 stream, plus stereo depth |
+  | someone watching | one output, 2K (2560x1440) by default, into one H.264 encoder |
+  | recording | the same H.264 stream, plus stereo depth (10 fps by default) |
 
-  There's no second resolution and no JPEG encoder. The browser plays the **same 4K H.264 frames** that get
+  There's no second resolution and no JPEG encoder. The browser plays the **same H.264 frames** that get
   recorded: the Jetson repackages them as fragmented MP4 (no decoding or re-encoding, needs `pip install av`), and
   the browser decodes them itself (Media Source Extensions: Chrome, Edge, Firefox, Safari, iPhone on iOS 17.1+).
   Starting or stopping a recording restarts the camera to add or drop depth, so the view pauses for a few seconds.
@@ -49,11 +49,24 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   and depth, never with seconds of telemetry only. Press `r` again to cancel. If the camera isn't up within
   20 s, the recording starts anyway without video, and the Log says so.
 - **Nothing waits on anything else.** A browser on a slow link skips ahead to the next keyframe (one a second)
-  instead of falling behind. The live view needs about the bitrate (20 Mbit/s by default) from the network; lower
+  instead of falling behind. The live view needs about the bitrate (12 Mbit/s by default) from the network; lower
   it in Settings for a weak Wi-Fi link. The recording is written on its own thread, and drive commands go out on
   another.
-- **A recording** (`r`) is one `.rrd` file with the 4K video (`camera/rgb`, H.264 straight from the OAK), stereo
-  depth, and all the rover telemetry. At the default 20 Mbit/s, 4K is about 2.5 MB/s.
+- **A recording** (`r`) is one `.rrd` file with the colour video (`camera/rgb`, H.264 straight from the OAK),
+  stereo depth, and all the rover telemetry. The default is **2K (2560x1440) at 12 Mbit/s with depth at 15 fps**:
+  less than half of 4K's pixels, so the OAK has headroom to run the encoder and the stereo together (4K plus
+  15 fps depth stalled its encoder on USB 2). 4K is still in Settings.
+
+  | resolution | video (at its bitrate) | + depth 15 fps | per minute | per hour |
+  |---|---|---|---|---|
+  | 3840x2160 (4K), 20 Mbit/s | 2.5 MB/s | 0.5 MB/s | ~180 MB | ~11 GB |
+  | **2560x1440 (2K), 12 Mbit/s** | 1.5 MB/s | 0.5 MB/s | **~120 MB** | **~7 GB** |
+  | 1920x1080, 8 Mbit/s | 1.0 MB/s | 0.5 MB/s | ~90 MB | ~5.5 GB |
+  | 1280x720, 4 Mbit/s | 0.5 MB/s | 0.5 MB/s | ~60 MB | ~3.5 GB |
+
+  Depth is about 35 kB a frame with the `DEFAULT` preset (measured); the noisy `*DENSITY` presets were about
+  180 kB. The OAK's video can run over its bitrate in busy scenes (a 4K test came out at about 4.7 MB/s), so
+  leave some room.
 - **Record from the rover's own page.** With the latest firmware on the Glyph, its web page (the one the ESP
   serves over its Wi-Fi) shows a record chip in the top bar while `teleop_web.py` is running (in tmux or
   anywhere). It shows *Record · camera resting*, then *Starting… · waiting for the camera*, then a red
@@ -73,13 +86,14 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   process ("Failed to boot device!", `terminate called…`, core dumped). Now only the camera process dies, and
   the web page, driving and the recording carry on. The camera is started again 3 s later.
 - **If the OAK keeps crashing** (X_LINK_ERROR, "Device … has crashed", an abort), it's restarted with lighter
-  settings, one step at a time, and the Log says which: 15 fps, then 1080p, then no depth. If the
+  settings, one step at a time, and the Log says which: colour 15 fps, then colour 1080p, then (last) no depth.
+  Depth keeps its rate until that last step. If the
   camera connects but sends nothing for 4 s, it's restarted as well. A recording keeps going through a camera
   restart, and its video resumes at the next keyframe.
 - **Depth.** A recording also has stereo depth: 640x360 16-bit millimetres, aligned to the colour camera
   (`world/rover/camera/depth`, lossless PNG), and the OAK's full calibration (`calibration`). The camera's pinhole
   and its mount on the rover (`--cam-xyz`, default 0.15 0 0.10 m) are logged too, so the *3D* view shows the depth
-  as a point cloud in front of the rover box, turning with the IMU. The default is 15 fps, about 3 MB/s on top of the video. The stereo cameras only run while
+  as a point cloud in front of the rover box, turning with the IMU. The default is 15 fps, about 0.5 MB/s on top of the video. The stereo cameras only run while
   recording. Turn it off with `--no-depth` or in Settings. If the OAK keeps crashing, the last fallback step
   drops depth.
 - **Settings panel.** Max fps, resolution, bitrate, depth and depth fps, speed,
@@ -87,8 +101,9 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   and the recordings folder. *Save & apply* checks the values, applies them now (camera settings restart the
   camera), and saves them to `jetson/settings.json`. The next start uses that file as its defaults. A flag on the
   command line still wins for that run, and `--settings other.json` uses another file. Speed changes from the
-  keys are saved too. The OAK does at most 30 fps at 4K and 60 fps at 1080p and below.
-- Options: `--record-size 3840 2160`, `--bitrate 20000` (kbit/s), `--fps 24`, `--depth-fps 15`, `--no-depth`,
+  keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
+- Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
+  `--depth-fps 15`, `--no-depth`,
   `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check

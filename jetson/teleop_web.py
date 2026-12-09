@@ -10,14 +10,14 @@ releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or S
 Camera: as little work for the OAK as possible, because every extra job costs it power (and on a weak USB port,
 too much makes it brown out and crash):
   - nobody watching and not recording: the camera isn't running at all;
-  - watching: one output, 4K, into the OAK's H.264 encoder. The Jetson repackages those frames for the browser
+  - watching: one output (2K by default, 4K if set), into the OAK's H.264 encoder. The Jetson repackages those frames for the browser
     (no decoding or re-encoding), and the browser decodes them;
   - recording: the same H.264 stream, written as is into the .rrd, plus stereo depth.
 A slow browser skips ahead to the next keyframe instead of queueing, and the recording runs on its own thread:
 neither can hold up the other or driving.
 
 A recording (`r`) holds, on one wall-clock timeline "time":
-  camera/rgb      4K H.264 video (rr.VideoStream)
+  camera/rgb      H.264 video, 2K (2560x1440) by default (rr.VideoStream)
   world/rover/camera/depth   stereo depth, 640x360 16-bit mm, aligned to the colour camera; with the camera's
                              pinhole and mount (--cam-xyz), it shows as a point cloud in the 3D view
   calibration     the OAK's calibration
@@ -54,13 +54,13 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 # --------------------------------------------------------------------------------------------- settings
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
-REC_SIZES = [[3840, 2160], [1920, 1080], [1280, 720]]
+REC_SIZES = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720]]
 CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
 DEPTH_PRESETS = ["DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "FAST_DENSITY", "DENSITY", "HIGH_DETAIL"]
 
 
 def max_fps(record_size) -> int:
-    """The OAK's colour camera and H.264 encoder: 30 fps at 4K, 60 at 1080p and below."""
+    """The OAK's colour camera and H.264 encoder: 30 fps above 1080p (2K, 4K), 60 at 1080p and below."""
     return 30 if record_size[0] > 1920 else 60
 
 
@@ -168,7 +168,7 @@ def layout() -> rrb.Blueprint:
     return rrb.Blueprint(
         rrb.Horizontal(
             rrb.Vertical(
-                rrb.Spatial2DView(origin="camera/rgb", name="RGB 4K"),
+                rrb.Spatial2DView(origin="camera/rgb", name="RGB"),
                 rrb.Horizontal(
                     rrb.Spatial2DView(origin="world/rover/camera", name="Depth"),
                     rrb.Spatial3DView(origin="world", name="3D: rover + depth"),
@@ -369,7 +369,7 @@ class Camera:
 
     It runs only when it's needed, and does only what's needed, because every extra job costs the OAK power:
       - nobody watching and not recording: the camera isn't running at all;
-      - someone watching: one stream, 4K H.264, which the browser decodes (see Live);
+      - someone watching: one H.264 stream (2K by default), which the browser decodes (see Live);
       - recording: the same stream, written to the .rrd, plus stereo depth.
     If the child fails or dies soon after starting, the next one gets lighter settings (see profiles())."""
 
@@ -407,12 +407,13 @@ class Camera:
         """Camera settings, heaviest first. If the OAK crashes running one, the next is tried."""
         a = self.a
         size, fps = list(a.record_size), a.fps
+        # Depth keeps its rate as long as possible: the colour camera gives way first.
         out = [dict(size=size, fps=fps, depth_fps=a.depth_fps, depth_ok=True, why="as set")]
         if fps > 15:
-            out.append(dict(size=size, fps=15, depth_fps=min(a.depth_fps, 10), depth_ok=True, why="15 fps"))
+            out.append(dict(size=size, fps=15, depth_fps=a.depth_fps, depth_ok=True, why="colour 15 fps"))
         if size[0] > 1920:
-            out.append(dict(size=[1920, 1080], fps=min(fps, 15), depth_fps=min(a.depth_fps, 10), depth_ok=True,
-                            why="1080p, 15 fps"))
+            out.append(dict(size=[1920, 1080], fps=min(fps, 15), depth_fps=a.depth_fps, depth_ok=True,
+                            why="colour 1080p, 15 fps"))
         if a.depth:  # last resort: drop the stereo pair, the biggest extra load on the OAK
             last = dict(out[-1])
             last.update(depth_ok=False, why=last["why"] + ", no depth")
@@ -1065,9 +1066,12 @@ def main() -> None:
     ap.add_argument("--record", action="store_true", help="start recording immediately")
     ap.add_argument("--no-camera", action="store_true", help="start with the camera off (it can be turned on from the page)")
     ap.add_argument("--fps", type=float, default=24, help="camera frame rate (default 24)")
-    ap.add_argument("--record-size", type=int, nargs=2, default=[3840, 2160], metavar=("W", "H"),
-                    help="camera resolution, recorded and watched (default 3840 2160)")
-    ap.add_argument("--bitrate", type=int, default=20000, help="H.264 bitrate, kbit/s (default 20000); also what the live view needs from the network")
+    ap.add_argument("--record-size", type=int, nargs=2, default=[2560, 1440], metavar=("W", "H"),
+                    help="camera resolution, recorded and watched: 3840 2160, 2560 1440 (default, 2K), "
+                         "1920 1080 or 1280 720")
+    ap.add_argument("--bitrate", type=int, default=12000,
+                    help="H.264 bitrate, kbit/s (default 12000; 20000 suits 4K); also what the live view needs "
+                         "from the network")
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")

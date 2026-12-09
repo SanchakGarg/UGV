@@ -212,6 +212,8 @@ function toggleView() {
 
 // ------------------------------------------------------------------ rendering
 
+const resName = ([w, h]) => (h >= 2160 ? "4K" : h >= 1440 ? "2K" : `${h}p`);
+
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const sign = (v) => (v > 0) - (v < 0);
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -353,7 +355,7 @@ function renderCamera() {
   // The feed keeps showing its last picture when frames stop: cover it, and say why.
   $("feedEmpty").classList.toggle("hidden", flowing);
   $("feed").classList.toggle("stale", !flowing);
-  const res = c.rec[0] > 1920 ? "4K" : `${c.rec[1]}p`;
+  const res = resName(c.rec);
   $("feedRec").classList.toggle("hidden", !st.rec.active || !c.on);
   $("feedRec").textContent = `● REC ${res}${c.depth_now ? " + depth" : ""}`;
   $("feedRes").textContent = `${c.rec[0]}×${c.rec[1]} H.264 · ${(c.kbps / 1000).toFixed(0)} Mbit/s`;
@@ -406,7 +408,7 @@ function renderRecording() {
   $("recFile").textContent = r.path ? r.path.split("/").pop() : r.outdir;
   $("recFile").title = r.path || r.outdir;
   $("recVideo").innerHTML = r.active
-    ? `${r.video} frames ${st.cam.rec[0] > 1920 ? "4K" : st.cam.rec[1] + "p"} H.264` + (st.cam.depth ? ` · ${r.depth} depth` : ` · <span class="dim">no depth</span>`)
+    ? `${r.video} frames ${resName(st.cam.rec)} H.264` + (st.cam.depth ? ` · ${r.depth} depth` : ` · <span class="dim">no depth</span>`)
     : `<span class="dim">–</span>`;
   $("recMarks").textContent = r.markers;
   const qCls = r.dropped ? "bad" : r.queue > r.qmax / 2 ? "warn" : "dim";
@@ -501,7 +503,7 @@ const form = $("settings");
 let formSeq = -1;
 let dirty = false;
 
-const sizeLabel = ([w, h]) => `${w}×${h}` + ({ 2160: " (4K)", 1080: " (1080p)", 720: " (720p)" }[h] || "");
+const sizeLabel = ([w, h]) => `${w}×${h}` + ({ 2160: " (4K)", 1440: " (2K, recommended)", 1080: " (1080p)", 720: " (720p)" }[h] || "");
 
 function fillSettings() {
   const s = st.settings, v = s.v;
@@ -544,7 +546,7 @@ function showRanges() {
   }
 }
 
-function fpsHint() { // the OAK: 30 fps at 4K, 60 at 1080p and below
+function fpsHint() { // the OAK: 30 fps above 1080p (2K, 4K), 60 at 1080p and below
   const max = Number(form.record_size.value.split("x")[0]) > 1920 ? 30 : 60;
   form.fps.max = max;
   $("fpsMax").textContent = `max ${max}`;
