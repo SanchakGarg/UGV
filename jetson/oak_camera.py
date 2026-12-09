@@ -108,11 +108,12 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                              else ""), "i"))
         offset = None
         counts = {"video": 0, "depth": 0} if depth_on else {"video": 0}
-        count_t = last_frame = time.monotonic()
+        count_t = last_frame = last_video = time.monotonic()
         while not stop.is_set() and p.isRunning():
             got = False
             for f in vq.tryGetAll():
                 got = True
+                last_video = time.monotonic()
                 frames += 1
                 counts["video"] += 1
                 t = f.getTimestamp().total_seconds()
@@ -139,6 +140,8 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 last_frame = now
             elif now - last_frame > 4.0:  # reconnected but silent, or wedged
                 raise RuntimeError("no frames from the OAK for 4 s (it may have crashed)")
+            if now - last_video > 5.0:  # depth still coming, but the colour encoder has stalled
+                raise RuntimeError("no colour video from the OAK for 5 s, only depth (its encoder stalled)")
             else:
                 time.sleep(0.003)
     return frames

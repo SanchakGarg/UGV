@@ -56,7 +56,7 @@ SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.js
 
 REC_SIZES = [[3840, 2160], [1920, 1080], [1280, 720]]
 CAMERA_KEYS = ("fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close")
-DEPTH_PRESETS = ["FAST_DENSITY", "DENSITY", "DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "HIGH_DETAIL"]
+DEPTH_PRESETS = ["DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "FAST_DENSITY", "DENSITY", "HIGH_DETAIL"]
 
 
 def max_fps(record_size) -> int:
@@ -444,7 +444,7 @@ class Camera:
         self.log("Camera allowed" if on else "Camera off")
         self.wake.set()
 
-    START_WAIT = 20.0  # s to wait for the camera before recording without it
+    START_WAIT = 30.0  # s to wait for the camera (through a step down to lighter settings) before recording without
 
     def toggle_record(self) -> None:
         """`r`: stop a recording, or start one once the camera is up, so the file begins with video (the camera may
@@ -467,6 +467,7 @@ class Camera:
             self.rec_pending = False
             self.log(f"Camera not ready after {self.START_WAIT:g} s: recording without video", "w")
             self.rec.start()
+            self.log(f"Recording started without video: the camera sent none within {self.START_WAIT:g} s", "w")
 
     def restart(self) -> None:
         """Asks the camera thread to restart the camera: only that thread touches the child process."""
@@ -576,7 +577,8 @@ class Camera:
             self.status = f"error: {why}"
             self.log(f"Camera: {why}", "e")
             ladder = self.profiles()
-            if (frames or "crash" in why.lower() or code) and time.monotonic() - started < 60 \
+            no_device = "no available devices" in why.lower() or "couldn't find" in why.lower()
+            if (frames or err or code) and not no_device and time.monotonic() - started < 60 \
                     and self.level < len(ladder) - 1:
                 self.level += 1
                 nxt = ladder[self.level]
@@ -1069,9 +1071,9 @@ def main() -> None:
     ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
                     help="record stereo depth, aligned to the colour camera (default on; --no-depth to skip)")
     ap.add_argument("--depth-fps", type=float, default=15, help="depth frame rate (default 15)")
-    ap.add_argument("--depth-preset", default="FAST_DENSITY", choices=DEPTH_PRESETS,
-                    help="stereo preset: *DENSITY fills more of the picture, *ACCURACY keeps only sure pixels "
-                         "(default FAST_DENSITY)")
+    ap.add_argument("--depth-preset", default="DEFAULT", choices=DEPTH_PRESETS,
+                    help="stereo preset: *ACCURACY keeps only sure pixels, *DENSITY fills more of the picture but "
+                         "with noise (default DEFAULT)")
     ap.add_argument("--depth-close", action="store_true",
                     help="extended disparity: depth down to ~20 cm instead of ~35 cm (more work for the OAK)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),

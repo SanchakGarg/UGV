@@ -218,8 +218,10 @@ have a depth value, overall and per half of the picture (left/right/top/bottom),
 match (white walls, smooth floor), in bright sun or darkness, and in a strip at the left edge that only one mono
 camera sees.
 
-Two settings help: **depth style** (`--depth-preset`; the default `FAST_DENSITY` fills more of the picture than
-`DEFAULT` and is light on the OAK; the `*ACCURACY` presets keep only sure pixels) and **close range**
+Two settings help: **depth style** (`--depth-preset`; the default `DEFAULT` is balanced; `ROBOTICS` and the
+`*ACCURACY` presets keep only sure pixels; the `*DENSITY` presets fill more of the picture, but a test indoors gave
+streaks and speckles on the floor and plain panels, and "distances" over 11 m: compare with `rrd_check.py`'s noise
+figure) and **close range**
 (`--depth-close`, extended disparity: depth from about 20 cm instead of 35 cm, at some extra work for the OAK).
 Plain walls stay empty on an OAK-D Lite whatever the settings: it has no IR dot projector to give them texture.
 

@@ -511,8 +511,8 @@ function fillSettings() {
   }
   form.depth.checked = v.depth;
   form.depth_close.checked = v.depth_close;
-  const presetText = { FAST_DENSITY: "fill more, light (recommended)", DENSITY: "fill more", DEFAULT: "balanced",
-    ROBOTICS: "robotics", FAST_ACCURACY: "only sure pixels, light", ACCURACY: "only sure pixels",
+  const presetText = { DEFAULT: "balanced (recommended)", ROBOTICS: "robotics", FAST_ACCURACY: "only sure pixels, light",
+    ACCURACY: "only sure pixels", FAST_DENSITY: "fill more, light (noisy)", DENSITY: "fill more (noisy)",
     HIGH_DETAIL: "fine detail (heavier)" };
   form.depth_preset.innerHTML = s.depth_presets.map((p) => `<option value="${p}">${presetText[p] || p}</option>`).join("");
   form.depth_preset.value = v.depth_preset;
