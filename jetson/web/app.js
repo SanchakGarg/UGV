@@ -576,7 +576,7 @@ function fillSettings() {
   form.focus_mode.value = typeof v.focus === "number" ? "manual" : v.focus;
   form.focus_lens.value = typeof v.focus === "number" ? v.focus : 120;
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
-  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn", "rate", "client_timeout", "tel_hz", "out", "nav_turn"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
@@ -596,14 +596,14 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn: num("turn"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_explore: form.nav_explore.checked,
+    nav_explore: form.nav_explore.checked, nav_turn: num("nav_turn"),
   };
 }
 
 function showRanges() {
   for (const el of form.querySelectorAll("[data-show]")) {
     const v = Number(form[el.dataset.show].value);
-    el.textContent = "pct" in el.dataset ? `${Math.round(v * 100)}%` : v.toFixed(el.dataset.show === "turn" ? 2 : 0);
+    el.textContent = "pct" in el.dataset ? `${Math.round(v * 100)}%` : v.toFixed(["turn", "nav_turn"].includes(el.dataset.show) ? 2 : 0);
   }
 }
 

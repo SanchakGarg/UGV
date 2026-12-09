@@ -125,7 +125,7 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   keys are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
   `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--no-nav-explore`,
-  `--maps ~/ugv_maps` (where navigation maps are saved), `--http-port 8000`.
+  `--maps ~/ugv_maps` (where navigation maps are saved), `--nav-turn 0.5` (steering strength), `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
@@ -230,7 +230,8 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   the rover's middle). The camera's height above the floor is found on its own.
 - **Lift the wheels**, turn navigation on, tap a point a metre ahead: the wheels should turn forward.
 - **Turning on your rover:** navigation sends the same `drive` commands as the keys (`x` > 0 turns right, like
-  `d`). Its steering is deliberately gentle (`k_turn` 0.5 in `OPTIONS`, half of what overshot; 0.3 was too weak to turn): the pose it steers by is a few tenths of
+  `d`). Its steering is deliberately gentle: *Settings → navigation → steering strength* (`--nav-turn`, default 0.5,
+  half of what overshot; 0.3 was too weak to turn the rover), changeable while it drives: the pose it steers by is a few tenths of
   a second old by the time the wheels act (camera, depth, tracking, the 20 Hz drive loop, the board's ramp), and
   a strong correction overshoots: a 90° turn swings to 180° and back, and straight lines zigzag.
 - **Speed:** navigation drives at the **Drive panel's speed** and never faster: forward up to it, and turning no
