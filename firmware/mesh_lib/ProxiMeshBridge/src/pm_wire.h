@@ -66,6 +66,40 @@ extern "C" {
 #define PM_ZK_WAIT 2u
 #define PM_LEASE_NONE 0u
 
+/* ZONE_STATUS zone_state (IF-COORDINATION 4.10) */
+#define PM_ZS_BOOT_GRACE 0u
+#define PM_ZS_FREE 1u
+#define PM_ZS_GRANTED 2u
+#define PM_ZS_CLEARING 3u
+#define PM_ZS_UNCERTAIN 4u
+
+/* WAIT reason (IF-COORDINATION 4.9) */
+#define PM_WAIT_GRANTED_OTHER 0u
+#define PM_WAIT_OCCUPANCY_UNCERTAIN 1u
+#define PM_WAIT_REQUESTER_POSE_INVALID 2u
+#define PM_WAIT_BOOT_GRACE 3u
+#define PM_WAIT_INTRUSION 4u
+#define PM_WAIT_QUEUE 5u
+
+/* ZONE_RELEASE reason */
+#define PM_REL_EXITED 1u
+#define PM_REL_ABORTED_BEFORE_ENTRY 2u
+
+/* ZONE_CLEARANCE basis */
+#define PM_CLR_RELEASE_POSITION 1u
+#define PM_CLR_RESTART_POSITION 2u
+#define PM_CLR_OPERATOR 3u
+
+/* ZONE_STATUS health entry: the coordinator's view of a mobile's estimate.
+ * Same codes as the POSE state; a stale estimate reports LOST. */
+#define PM_HEALTH_LOST PM_STATE_LOST
+#define PM_HEALTH_DEGRADED PM_STATE_DEGRADED
+#define PM_HEALTH_VALID PM_STATE_VALID
+
+/* ACK status */
+#define PM_ACK_OK 0u
+#define PM_ACK_IGNORED 1u /* received and deliberately not acted on */
+
 typedef struct {
     uint8_t net_id, type, flags, origin, dst, tx_node, next_hop;
     uint8_t hop_count, hop_limit;
@@ -210,6 +244,31 @@ PM_DECL(pm_zone_clearance, zone_clearance);
 PM_DECL(pm_zone_status, zone_status);
 PM_DECL(pm_ack, ack);
 
+/* ---- NEIGHBOR_REPORT (0x02, STATE class): u8 count (0..16), then count entries of
+ * 6 bytes. Default hop_limit 2 and lifetime 2000 ms (IF-WIRE 4.2); senders may use a
+ * larger hop_limit. Maximum payload 1 + 16 * 6 = 97 bytes. ---- */
+#define PM_T_NEIGHBOR_REPORT 0x02u
+#define PM_NR_MAX 16
+#define PM_NR_DEFAULT_HOP_LIMIT 2u
+#define PM_NR_LIFETIME_MS 2000u
+#define PM_NR_RSSI_UNKNOWN (-128) /* rssi_ewma_dbm: no estimate */
+#define PM_NR_HOPS_DIRECT 1u      /* hops: 1 = direct neighbour, >= 2 = routing-table entry */
+
+typedef struct {
+    uint8_t node;
+    int8_t rssi_ewma_dbm; /* PM_NR_RSSI_UNKNOWN (-128) if unknown */
+    uint8_t pdr_q8;       /* 0..255 maps to 0..1; 0 = unknown */
+    uint16_t age_ms;      /* since last heard, saturating at 65535 */
+    uint8_t hops;
+} pm_nbr_entry;
+
+typedef struct {
+    uint8_t count; /* 0..16 */
+    pm_nbr_entry entry[PM_NR_MAX];
+} pm_neighbor_report;
+
+PM_DECL(pm_neighbor_report, neighbor_report);
+
 /* ---- Serial framing: COBS( [link_type][flags][len u16 LE][payload][crc16 LE] ) 0x00 ----
  * CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over link_type..payload. */
 #define PM_LINK_MESH_FRAME 1u
@@ -231,6 +290,31 @@ int pm_serial_encode(uint8_t link_type, uint8_t flags, const uint8_t *payload,
  * `payload` (capacity cap); returns payload length. */
 int pm_serial_decode(const uint8_t *in, size_t n, uint8_t *link_type,
                      uint8_t *flags, uint8_t *payload, size_t cap);
+
+/* ---- COMMAND (0x34, CONTROL class; IF-WIRE 4.2, 4.6) ----
+ * Payload: command_id u16, target u8 (node ID; 255 = all), opcode u8, args_len u8,
+ * args[args_len] with args_len <= 200. A command's identity is (header origin,
+ * origin_epoch, command_id); copies of one command carry the same command_id and a
+ * receiver acts on each identity at most once. Opcode 1 STOP: args = reason u8.
+ * Other opcodes are unassigned. */
+#define PM_T_COMMAND 0x34u
+#define PM_CMD_MAX_ARGS 200u
+#define PM_CMD_TARGET_ALL PM_NODE_BROADCAST
+
+#define PM_OP_STOP 1u
+/* STOP reason (args[0]) */
+#define PM_STOP_EMERGENCY_BUTTON 1u
+#define PM_STOP_OPERATOR 2u
+
+typedef struct {
+    uint16_t command_id;
+    uint8_t target;   /* node ID, PM_CMD_TARGET_ALL (255) = every node */
+    uint8_t opcode;
+    uint8_t args_len; /* 0..PM_CMD_MAX_ARGS */
+    uint8_t args[PM_CMD_MAX_ARGS];
+} pm_command;
+
+PM_DECL(pm_command, command);
 
 #ifdef __cplusplus
 }
