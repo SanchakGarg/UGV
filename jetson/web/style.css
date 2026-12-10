@@ -44,6 +44,21 @@ body {
 .title { display: flex; flex-direction: column; line-height: 1.15; }
 .brand { font-weight: 900; font-size: 20px; letter-spacing: .01em; color: #5a4a8a; }
 .sub { font-size: 12px; color: #7a6fa0; font-family: var(--mono); }
+.sysbar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.sysbar span { padding: 4px 9px; border-radius: 999px; background: rgba(255, 255, 255, .7); color: #5a4a8a;
+  font: 700 12px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sysbar span b { font-weight: 600; color: #8a80b0; margin-right: 4px; }
+.sysbar span.hot { background: #fff0c7; color: #9a6c00; }
+.sysbar span.bad { background: var(--red); color: #fff; }
+.sysbar span.bad b { color: #ffe3e8; }
+@media (max-width: 760px) { .sysbar span.opt { display: none; } }
+.nav-goto { align-items: center; }
+.nav-goto label { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.nav-goto input { width: 62px; padding: 6px 6px; border-radius: 10px; border: 2px solid #e4def5; font: inherit;
+  font-family: var(--mono); }
+.nav-goto .k { font-weight: 800; color: var(--soft); }
+.nav-maps select { flex: 1 1 140px; min-width: 0; padding: 7px 8px; border-radius: 12px; border: 2px solid #e4def5;
+  background: #fff; font: inherit; color: inherit; }
 .rec-badge { padding: 6px 14px; font-weight: 800; border-radius: 999px; font-size: 13px; transition: transform .2s; }
 .rec-badge.off { background: rgba(255, 255, 255, .7); color: #7a6fa0; }
 .rec-badge.on { background: var(--red); color: #fff; box-shadow: 0 0 0 4px rgba(255, 93, 115, .2); }
@@ -141,12 +156,20 @@ body {
 .feed-empty small { font-weight: 600; opacity: .8; max-width: 90%; overflow-wrap: anywhere; }
 .feed video.stale { filter: blur(3px) grayscale(.6); }
 .cam-btns { margin-top: 10px; }
+.rec-what { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border-radius: 999px;
+  background: #faf7ff; border: 2px solid #e6def8; font: 700 12.5px var(--round); cursor: pointer; user-select: none;
+}
+.pill:has(input:checked) { background: #e3f8ef; border-color: #bfeed9; color: #148a5c; }
+.pill input { width: 15px; height: 15px; accent-color: var(--mint); margin: 0; }
 .feed-tags { position: absolute; top: 10px; left: 10px; display: flex; gap: 8px; }
 .tag {
   background: rgba(255, 255, 255, .85); color: var(--ink); padding: 2px 10px; border-radius: 999px;
   font: 700 12px var(--round);
 }
 .tag.rec { background: var(--red); color: #fff; }
+.tag.warn { background: var(--yellow); color: #fff; }
 .fpsrow .k { width: auto; }
 .fpsrow .v { margin-right: 16px; }
 
@@ -244,3 +267,21 @@ kbd {
   .file { grid-template-columns: 36px minmax(0, 1fr) auto; }
   .file .size { display: none; }
 }
+
+/* ------------------------------------------------------------ navigation */
+.nav-badge { margin-left: 8px; vertical-align: 2px; }
+.navmap { position: relative; aspect-ratio: 16 / 10; border-radius: 16px; overflow: hidden; background: #1b1e22;
+  margin-bottom: 10px; touch-action: none; }
+.navmap canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+.nav-empty { position: absolute; inset: 0; }
+.nav-zoom { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; }
+.btn.small { padding: 2px 0; width: 34px; font-size: 16px; line-height: 26px; margin: 0; }
+.btn.small.on { background: #e3f8ef; border-color: #bfeed9; color: #148a5c; }
+.nav-legend { position: absolute; left: 10px; bottom: 8px; font-size: 11.5px; color: #c9c4da; display: flex;
+  align-items: center; gap: 4px 10px; flex-wrap: wrap; pointer-events: none; }
+.nav-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: -6px; }
+.lg-free { background: #424a52; } .lg-occ { background: #ebebeb; } .lg-new { background: #ffa028; } .lg-margin { background: #6e3034; }
+.lg-path { background: #3caaff; } .lg-trail { background: #e63c32; }
+.btn.navon { background: #ffeef1; border-color: #ffc9d2; color: #d2334c; box-shadow: 0 3px 0 #ffc9d2; }
+#settings .shint { display: block; margin: -2px 0 8px; font-size: 12px; line-height: 1.35; }
+.gauge.set { cursor: pointer; }

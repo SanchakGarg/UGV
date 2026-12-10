@@ -30,6 +30,7 @@
     <span class="sub"><span id="clock">--:--:--</span> · <span id="conn">connecting…</span></span>
   </div>
   <span class="spacer"></span>
+  <div id="sysBar" class="sysbar" title="the Jetson's load"></div>
   <span id="recBadge" class="rec-badge off">○ not recording</span>
 </header>
 
@@ -45,6 +46,7 @@
         <div class="feed-tags">
           <span id="feedRec" class="tag rec hidden">● REC</span>
           <span id="feedRes" class="tag"></span>
+          <span id="feedDelay" class="tag hidden"></span>
         </div>
       </div>
       <div class="row"><span class="k">status</span><span id="camStatus" class="v">–</span></div>
@@ -61,6 +63,45 @@
       </div>
     </section>
 
+    <!-- NAVIGATION -->
+    <section class="panel nav" style="--c: var(--mint)">
+      <h2><span class="emo">🧭</span> Navigate <span id="navBadge" class="badge grey nav-badge">off</span></h2>
+      <div class="navmap" id="navWrap">
+        <canvas id="navCanvas"></canvas>
+        <div id="navEmpty" class="feed-empty nav-empty"><span>🗺️</span><b id="navEmptyMsg">navigation is off</b>
+          <small id="navEmptySub">start it to map as the rover moves, then tap the map to send it somewhere</small></div>
+        <div class="nav-zoom">
+          <button id="navZoomIn" class="btn small" title="zoom in">＋</button>
+          <button id="navZoomOut" class="btn small" title="zoom out">－</button>
+          <button id="navFollow" class="btn small on" title="keep the rover in the middle">◎</button>
+        </div>
+        <div class="nav-legend dim"><i class="lg-free"></i>floor <i class="lg-occ"></i>obstacle <i class="lg-new"></i>new (fixed map) <i class="lg-margin"></i>too close
+          <i class="lg-path"></i>path <i class="lg-trail"></i>driven</div>
+      </div>
+      <div class="row"><span class="k">doing</span><span id="navWhat" class="v ellip"></span></div>
+      <div class="row"><span class="k">tracking</span><span id="navTrack" class="v"></span></div>
+      <div class="row"><span class="k">goal</span><span id="navGoal" class="v"></span></div>
+      <div class="row"><span class="k">map</span><span id="navMapName" class="v ellip"></span></div>
+      <div class="buttons">
+        <button id="btnNav" class="btn green">🧭 start navigation <kbd>n</kbd></button>
+        <button id="btnNavHome" class="btn">🏠 back to start <kbd>h</kbd></button>
+        <button id="btnNavCancel" class="btn">✖ cancel goal</button>
+      </div>
+      <form class="buttons nav-goto" id="navGotoForm" title="a goal measured from where the rover is and the way it faces">
+        <span class="k">go</span>
+        <label><input id="navAhead" type="number" step="0.5" value="1" min="-50" max="50"> m ahead</label>
+        <label><input id="navLeft" type="number" step="0.5" value="0" min="-50" max="50"> m left</label>
+        <button class="btn green" type="submit">▶ go</button>
+      </form>
+      <div class="buttons nav-maps">
+        <select id="navMapSel" title="maps saved on the Jetson"><option value="">no saved maps</option></select>
+        <button id="btnMapLoad" class="btn" title="start navigation on this map">📂 load</button>
+        <button id="btnMapSave" class="btn" title="keep this map on the Jetson to load later">💾 save map</button>
+        <button id="btnMapFix" class="btn" title="stop changing the map: only find the rover on it (obstacles that aren't on it are still avoided)">🔒 fix map</button>
+        <button id="btnMapHere" class="btn hidden" title="the rover is where this map started, facing the same way">📍 at the start</button>
+      </div>
+    </section>
+
     <div class="pair">
       <!-- RECORDING -->
       <section class="panel rec" style="--c: var(--pink)">
@@ -68,6 +109,10 @@
         <div id="recHead" class="row"></div>
         <div class="row"><span class="k">file</span><span id="recFile" class="v ellip"></span></div>
         <div class="row"><span class="k">video</span><span id="recVideo" class="v"></span></div>
+        <div class="row"><span class="k">record</span><span class="v rec-what">
+          <label class="pill"><input type="checkbox" id="recWantVideo"> 🎨 colour video</label>
+          <label class="pill"><input type="checkbox" id="recWantDepth"> 🌊 depth</label>
+        </span></div>
         <div class="row"><span class="k">marks</span><span id="recMarks" class="v"></span></div>
         <div class="row"><span class="k">queue</span><span id="recQueue" class="v"></span></div>
         <div class="buttons">
@@ -85,6 +130,7 @@
           <span><kbd>g</kbd> arm</span><span><kbd>b</kbd> disarm</span><span><kbd>x</kbd> E-STOP</span>
           <span><kbd>1-9 0</kbd> speed 10-100%</span><span><kbd>- =</kbd> speed ∓5%</span>
           <span><kbd>r</kbd> record start / stop</span><span><kbd>m</kbd> marker</span><span><kbd>v</kbd> hide / show live view</span>
+          <span><kbd>n</kbd> navigation on / off</span><span><kbd>h</kbd> drive back to the start</span>
         </div>
       </section>
     </div>
@@ -118,7 +164,8 @@
       <h2><span class="emo">🕹️</span> Drive</h2>
       <div class="row"><span class="k">throttle</span><span class="sbar" id="barY"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valY" class="v num strong"></span></div>
       <div class="row"><span class="k">turn</span><span class="sbar" id="barX"><i class="neg"></i><b></b><i class="pos"></i></span><span id="valX" class="v num strong"></span></div>
-      <div class="row"><span class="k">speed</span><span class="gauge" id="speedGauge"></span><span id="speedVal" class="v num strong"></span></div>
+      <div class="row"><span class="k">speed</span><span class="gauge set" id="speedGauge" title="click to set"></span><span id="speedVal" class="v num strong"></span></div>
+      <div class="row"><span class="k">turn speed</span><span class="gauge set" id="turnGauge" title="click to set"></span><span id="turnVal" class="v num strong"></span></div>
       <div class="row"><span class="k">mode</span><span id="mode" class="v"></span></div>
       <div class="padwrap">
         <div class="pad" id="pad">
@@ -129,6 +176,7 @@
         <div class="padhint dim">
           <div>hold keys or press the pad</div>
           <div>w+a / w+d to arc</div>
+          <div><kbd>-</kbd> <kbd>+</kbd> speed · <kbd>[</kbd> <kbd>]</kbd> turn</div>
           <div><kbd>space</kbd> stop</div>
           <div><kbd>x</kbd> E-STOP</div>
         </div>
@@ -151,18 +199,30 @@
         <label>max fps <span><input name="fps" type="number" min="1" step="1"> <small id="fpsMax"></small></span></label>
         <label>resolution <select name="record_size"></select></label>
         <label>bitrate <span><input name="bitrate" type="number" min="2000" max="50000" step="1000"> <small>kbit/s</small></span></label>
+        <label class="check"><input name="video" type="checkbox"> record colour video</label>
         <label class="check"><input name="depth" type="checkbox"> record stereo depth (640×360, aligned to colour; runs only while recording)</label>
         <label>depth fps <span><input name="depth_fps" type="number" min="1" max="30" step="1"> <small>max 30</small></span></label>
         <label>depth style <select name="depth_preset"></select></label>
+        <label>focus <span><select name="focus_mode">
+          <option value="calib">locked, as calibrated (recommended)</option>
+          <option value="manual">locked at lens position…</option>
+          <option value="auto">autofocus (can hunt and blur)</option></select>
+          <input name="focus_lens" type="number" min="0" max="255" step="1" style="width:5em"> <small>0 far – 255 near</small></span></label>
         <label class="check"><input name="depth_close" type="checkbox"> close range: depth from ~20 cm, not ~35 (more work for the OAK)</label>
         <div class="sgroup">🕹️ driving</div>
         <label>speed <span><input name="speed" type="range" min="0.05" max="1" step="0.05">
           <small data-show="speed" data-pct></small></span></label>
-        <label>turn scale <span><input name="turn" type="range" min="0.1" max="2" step="0.05">
-          <small data-show="turn"></small></span></label>
+        <label>turn speed <span><input name="turn_speed" type="range" min="0.05" max="1" step="0.05">
+          <small data-show="turn_speed" data-pct></small></span></label>
         <label>command rate <span><input name="rate" type="number" min="5" max="50" step="1"> <small>Hz</small></span></label>
         <label>key timeout <span><input name="client_timeout" type="number" min="0.2" max="2" step="0.1"> <small>s</small></span></label>
         <label>telemetry <span><input name="tel_hz" type="number" min="1" max="50" step="1"> <small>Hz</small></span></label>
+        <div class="sgroup">🧭 navigation <small class="dim">(it drives at the Drive panel's speed, never faster)</small></div>
+        <label>steering strength <span><input name="nav_turn" type="range" min="0.1" max="1.5" step="0.05">
+          <small data-show="nav_turn"></small></span></label>
+        <small class="dim shint">how hard it turns back toward its path: higher turns harder but overshoots (zigzags,
+          swings past a turn); lower is smoother, but too low and the rover won't turn at all. 0.5 to start.</small>
+        <label class="check"><input name="nav_explore" type="checkbox"> may plan through places it hasn't seen yet</label>
         <div class="sgroup">🚀 when it starts</div>
         <label class="check"><input name="cam_on" type="checkbox"> camera on</label>
         <label class="check"><input name="record" type="checkbox"> start recording straight away</label>

@@ -42,6 +42,9 @@
     <button class="jet" id="jetBtn" type="button" hidden title="Camera recording on the Jetson (teleop_web.py): tap to start or stop">
       <span class="jet-dot"></span><span class="jet-text"><b id="jetMain">Record</b><small id="jetSub">camera resting</small></span>
     </button>
+    <button class="jet nav" id="navBtn" type="button" hidden title="Navigation on the Jetson: tap to start or stop. Set goals on the Jetson's page (port 8000), or from a code block with host.send">
+      <span class="jet-dot"></span><span class="jet-text"><b id="navMain">Navigate</b><small id="navSub">off</small></span>
+    </button>
     <div class="batt" id="batt" title="Battery (INA226)">
       <div class="batt-cell"><div class="batt-fill" id="battFill"></div></div>
       <span class="batt-v num" id="battV">--.-- V</span>
@@ -349,8 +352,11 @@
         <tr><td><code>rover.battery</code> · <code>volts</code> · <code>amps</code></td><td>%, V, A (nil without the INA226).</td></tr>
         <tr><td><code>rover.heading</code> · <code>roll</code> · <code>pitch</code></td><td>Degrees (nil without the IMU).</td></tr>
         <tr><td><code>rover.s.id</code></td><td>Values from the sensors script.</td></tr>
-        <tr><td><code>rover.stop()</code> · <code>rover.estop("why")</code></td><td>Scripts can stop the rover, never drive it.</td></tr>
+        <tr><td><code>rover.stop()</code> · <code>rover.estop("why")</code></td><td>Scripts can stop the rover, never drive it themselves (they can ask the Jetson to navigate, below).</td></tr>
         <tr><td><code>millis()</code> · <code>print(...)</code></td><td>Milliseconds since start. print goes to the console (Setup › System), at most 5 lines a second.</td></tr>
+        <tr><td><code>host.send("nav", "start"|"stop"|"toggle"|"home"|"clear")</code></td><td rowspan="2">Asks the Jetson (<code>teleop_web.py</code> on USB or the J6 UART) to start / stop navigation, drive back to where navigation started, cancel the goal, go <code>x</code> m ahead and <code>y</code> m left, or start / stop recording. At most 4 a second; returns false if dropped. With no Jetson, the refusal goes to the log.</td></tr>
+        <tr><td><code>host.send("nav", "goto", x, y)</code> · <code>host.send("rec", "toggle")</code></td></tr>
+        <tr><td><code>host.online()</code> · <code>host.nav()</code> → state, metres to go · <code>host.rec()</code></td><td>What the Jetson reports. <code>nil</code> when there's no Jetson. Navigation states: off, starting, mapping, planning, driving, blocked, lost, waiting, arrived.</td></tr>
       </table>
     </div>
   </details>

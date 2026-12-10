@@ -18,8 +18,8 @@
 
 namespace comms {
 
-static const char* SRC_NAMES[] = {"", "web", "usb", "uart", "can", "i2c", "http", "button"};
-const char* srcName(Src s) { return s <= SRC_BUTTON ? SRC_NAMES[s] : ""; }
+static const char* SRC_NAMES[] = {"", "web", "usb", "uart", "can", "i2c", "http", "button", "script"};
+const char* srcName(Src s) { return s <= SRC_SCRIPT ? SRC_NAMES[s] : ""; }
 
 // A link that can receive replies and telemetry.
 struct Link {
@@ -57,12 +57,24 @@ static uint32_t restartAt = 0;
 static bool i2cScanWanted = false;
 
 // A computer on USB or the UART running the camera and recorder (the Jetson's teleop_web.py). It sends "host"
-// status about twice a second; the web page shows it and can ask it to start or stop a recording ("rec").
+// status about twice a second; the web page shows it and can ask it to start or stop a recording ("rec") or
+// navigation ("nav"). Code blocks send the same two commands with host.send().
 static JsonDocument hostDoc;     // its latest status, without "t"
 static uint32_t hostMs = 0;      // when it arrived
 static Src hostSrc = SRC_NONE;   // the link it came on
 static const uint32_t HOST_FRESH_MS = 3000;
 static bool hostFresh() { return hostMs && millis() - hostMs < HOST_FRESH_MS; }
+static portMUX_TYPE hostMux = portMUX_INITIALIZER_UNLOCKED;
+static HostSnap hostSnapV = {false, false, "", NAN};  // for the scripts (sensors run on the other core)
+
+HostSnap hostSnap() {
+  HostSnap h;
+  portENTER_CRITICAL(&hostMux);
+  h = hostSnapV;
+  portEXIT_CRITICAL(&hostMux);
+  h.fresh = hostFresh();
+  return h;
+}
 
 // main loop rate, and its longest gap in the last second (how late commands can be picked up)
 static uint32_t loopCount = 0, loopHz = 0, loopT0 = 0, loopLast = 0, loopGap = 0, loopGapOut = 0;
@@ -114,6 +126,10 @@ static void broadcastDoc(const JsonDocument& d) {
 }
 
 static void ack(const Reply& r, const char* of, bool ok, const String& msg = "") {
+  if (r.src == SRC_SCRIPT) {  // nobody to reply to: a failure goes to the log, where the Code page shows it
+    if (!ok) logw("script: %s refused: %s", of, msg.c_str());
+    return;
+  }
   JsonDocument d;
   d["t"] = "ack";
   d["of"] = of;
@@ -285,6 +301,26 @@ static bool parseHex(const char* s, uint8_t* out, uint8_t& n) {
     s += 2;
   }
   return true;
+}
+
+// Passes a command on to the computer on USB / UART as host_cmd (k: the command, v, from, and x / y if given).
+static void toHost(const Reply& r, const char* k, JsonObjectConst c) {
+  if (!hostFresh()) {
+    ack(r, k, false, "No Jetson on USB / UART: is teleop_web.py running?");
+    return;
+  }
+  JsonDocument d;
+  d["t"] = "host_cmd";
+  d["k"] = k;
+  d["v"] = c["v"] | "toggle";
+  d["from"] = srcName(r.src);
+  if (c["x"].is<float>()) d["x"] = c["x"].as<float>();
+  if (c["y"].is<float>()) d["y"] = c["y"].as<float>();
+  String s;
+  serializeJson(d, s);
+  if (hostSrc == SRC_UART) uartWrite(s);
+  else usbWrite(s);
+  ack(r, k, true);
 }
 
 static bool motionGate(const Reply& r, const char* of) {
@@ -459,25 +495,33 @@ static void handle(JsonObjectConst c, const Reply& r) {
         if (strcmp(kv.key().c_str(), "t")) hostDoc[kv.key()] = kv.value();
       hostMs = millis();
       hostSrc = r.src;
+      HostSnap h = {true, hostDoc["rec"] | false, "", hostDoc["nav"]["d"] | NAN};
+      strlcpy(h.nav, hostDoc["nav"]["st"] | "", sizeof(h.nav));
+      portENTER_CRITICAL(&hostMux);
+      hostSnapV = h;
+      portEXIT_CRITICAL(&hostMux);
     }
   } else if (!strcmp(t, "rec")) {
     // start / stop the computer's recording, e.g. from the web page
     const char* v = c["v"] | "toggle";
     if (strcmp(v, "toggle") && strcmp(v, "start") && strcmp(v, "stop")) {
       ack(r, t, false, "v must be toggle, start or stop");
-    } else if (!hostFresh()) {
-      ack(r, t, false, "No recorder on USB: is teleop_web.py running on the Jetson?");
     } else {
-      JsonDocument d;
-      d["t"] = "host_cmd";
-      d["k"] = "rec";
-      d["v"] = v;
-      d["from"] = srcName(r.src);
-      String s;
-      serializeJson(d, s);
-      if (hostSrc == SRC_UART) uartWrite(s);
-      else usbWrite(s);
-      ack(r, t, true);
+      toHost(r, t, c);
+    }
+  } else if (!strcmp(t, "nav")) {
+    // the computer's navigation: on / off, back to where it started, cancel the goal, or go to a point
+    // x metres ahead and y to the left of where the rover is now
+    const char* v = c["v"] | "toggle";
+    static const char* OPS[] = {"toggle", "start", "stop", "home", "clear", "goto"};
+    bool known = false;
+    for (const char* op : OPS) known |= !strcmp(v, op);
+    if (!known) {
+      ack(r, t, false, "v must be toggle, start, stop, home, clear or goto");
+    } else if (!strcmp(v, "goto") && !(c["x"].is<float>() || c["y"].is<float>())) {
+      ack(r, t, false, "goto needs x (metres ahead) and/or y (metres left)");
+    } else {
+      toHost(r, t, c);
     }
   } else if (!strcmp(t, "cli")) {
     String out;

@@ -3,7 +3,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum Src : uint8_t { SRC_NONE, SRC_WEB, SRC_USB, SRC_UART, SRC_CAN, SRC_I2C, SRC_HTTP, SRC_BUTTON };
+enum Src : uint8_t { SRC_NONE, SRC_WEB, SRC_USB, SRC_UART, SRC_CAN, SRC_I2C, SRC_HTTP, SRC_BUTTON, SRC_SCRIPT };
 
 namespace comms {
 
@@ -23,5 +23,14 @@ void noteMotion(Src s);
 const char* srcName(Src s);
 
 String lastTelemetry();  // the latest telemetry JSON (thread-safe copy)
+
+// What the computer on USB / UART (the Jetson's teleop_web.py) last reported, for the code blocks. Thread-safe.
+struct HostSnap {
+  bool fresh;     // it reported within the last 3 s
+  bool rec;       // recording
+  char nav[12];   // navigation state: "off", "mapping", "driving", ... ("" if it doesn't say)
+  float navD;     // metres to the goal, NAN if none
+};
+HostSnap hostSnap();
 
 }  // namespace comms

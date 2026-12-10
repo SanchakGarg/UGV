@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <esp_system.h>
 
+#include "comms.h"
 #include "config.h"
 #include "log.h"
 #include "lua.hpp"
@@ -75,6 +76,8 @@ struct Rt {
   uint32_t nextRead = 0;
   uint32_t printWindow = 0;
   uint8_t prints = 0;
+  uint32_t hostWindow = 0;  // host.send(): at most a few a second
+  uint8_t hostSends = 0;
   String upload;
   int nextPart = 0;
   Rt(const char* n, const char* p, const char* k) : name(n), path(p), key(k) {}
@@ -215,6 +218,64 @@ static int l_estop(lua_State* L) {
   const char* why = luaL_optstring(L, 1, "stopped by a script");
   motors::estop(String(r->name) + " script: " + why);
   return 0;
+}
+
+// ---------------------------------------------------------------- the Jetson (teleop_web.py on USB / UART)
+// host.send(kind, value [, x, y]) -> true if passed on. kind "nav": value "start", "stop", "toggle", "home",
+// "clear" or "goto" (x metres ahead, y metres left); kind "rec": "start", "stop" or "toggle". The board relays it
+// as host_cmd, exactly like the buttons on the web page. A refusal (no Jetson) goes to the log.
+static int l_hostSend(lua_State* L) {
+  Rt* r = rtOf(L);
+  const char* k = luaL_checkstring(L, 1);
+  const char* v = luaL_optstring(L, 2, "toggle");
+  luaL_argcheck(L, !strcmp(k, "nav") || !strcmp(k, "rec"), 1, "must be \"nav\" or \"rec\"");
+  uint32_t now = millis();
+  if (now - r->hostWindow > 1000) {
+    r->hostWindow = now;
+    r->hostSends = 0;
+  }
+  if (++r->hostSends > 4) {  // a script calling it every frame by mistake
+    lua_pushboolean(L, false);
+    return 1;
+  }
+  JsonDocument d;
+  d["t"] = k;
+  d["v"] = v;
+  if (lua_isnumber(L, 3)) d["x"] = (float)lua_tonumber(L, 3);
+  if (lua_isnumber(L, 4)) d["y"] = (float)lua_tonumber(L, 4);
+  String js;
+  serializeJson(d, js);
+  comms::enqueue(SRC_SCRIPT, 0, js.c_str(), js.length());
+  lua_pushboolean(L, true);
+  return 1;
+}
+
+// host.online() -> true while the Jetson reports in
+static int l_hostOnline(lua_State* L) {
+  lua_pushboolean(L, comms::hostSnap().fresh);
+  return 1;
+}
+
+// host.nav() -> state ("off", "starting", "mapping", "planning", "driving", "blocked", "lost", "waiting",
+// "arrived"), metres to the goal (or nil); nil when no Jetson
+static int l_hostNav(lua_State* L) {
+  comms::HostSnap h = comms::hostSnap();
+  if (!h.fresh) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pushstring(L, h.nav[0] ? h.nav : "off");
+  if (isnan(h.navD)) lua_pushnil(L);
+  else lua_pushnumber(L, h.navD);
+  return 2;
+}
+
+// host.rec() -> true while recording; nil when no Jetson
+static int l_hostRec(lua_State* L) {
+  comms::HostSnap h = comms::hostSnap();
+  if (h.fresh) lua_pushboolean(L, h.rec);
+  else lua_pushnil(L);
+  return 1;
 }
 
 static void setNum(lua_State* L, const char* k, float v) {
@@ -570,6 +631,9 @@ static lua_State* newState(Rt& r) {
   lua_pushcfunction(L, l_estop);
   lua_setfield(L, -2, "estop");
   lua_setglobal(L, "rover");
+  static const luaL_Reg host[] = {{"send", l_hostSend}, {"online", l_hostOnline}, {"nav", l_hostNav},
+                                  {"rec", l_hostRec},   {nullptr, nullptr}};
+  newLib(L, "host", host);
 
   if (&r == &rt[LIGHTS]) {
     static const luaL_Reg led[] = {{"count", l_ledCount}, {"set", l_ledSet}, {"fill", l_ledFill},

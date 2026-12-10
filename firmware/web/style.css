@@ -121,6 +121,15 @@ code { font: 500 14px var(--f-cond); background: var(--plate-lo); padding: 1px 5
 .jet[data-state=gone] { opacity: .55; cursor: default; }
 .jet[data-state=gone] .jet-dot { background: var(--ink-2); box-shadow: none; }
 @keyframes jetblink { to { visibility: hidden; } }
+/* navigation chip: same shape, its own colours */
+.jet.nav .jet-dot { background: var(--ink-2); box-shadow: none; }
+.jet.nav[data-state=map] .jet-dot { background: #2f7de1; box-shadow: 0 0 0 3px color-mix(in srgb, #2f7de1 25%, transparent); }
+.jet.nav[data-state=go] { background: var(--go); border-color: #157a52; color: #fff; }
+.jet.nav[data-state=go] small { color: rgba(255,255,255,.88); }
+.jet.nav[data-state=go] .jet-dot { background: #fff; animation: jetblink 1s steps(2, start) infinite; }
+.jet.nav[data-state=warn] { background: color-mix(in srgb, var(--hazard) 30%, var(--plate)); border-color: #c98700; }
+.jet.nav[data-state=warn] .jet-dot { background: var(--hazard); animation: jetblink .6s steps(2, start) infinite; }
+.jet.nav[data-state=gone] { opacity: .55; cursor: default; }
 .batt { display: flex; align-items: center; gap: 8px; }
 .batt-cell { width: 34px; height: 16px; border: 2px solid var(--ink); border-radius: 4px; padding: 1.5px; position: relative; }
 .batt-cell::after { content: ""; position: absolute; right: -5px; top: 3px; width: 3px; height: 6px; background: var(--ink); border-radius: 0 2px 2px 0; }
