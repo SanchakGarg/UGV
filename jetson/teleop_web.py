@@ -3,6 +3,7 @@
     python teleop_web.py                       # then open http://<jetson>:8000 (or http://localhost:8000)
     python teleop_web.py --record              # start recording straight away
     python teleop_web.py --no-camera           # start with the camera off (turn it on from the page)
+    python teleop_web.py --mesh-relay          # also carry ProxiMesh's mesh traffic to the Glyph (see README.md)
 
 Same panels and keys as the terminal version, plus the live colour feed. Browsers report real key presses and
 releases, so driving follows the keys exactly, even over Wi-Fi: no terminal or SSH in between.
@@ -1502,6 +1503,9 @@ def main() -> None:
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
+    ap.add_argument("--mesh-relay", action="store_true",
+                    help="pass ProxiMesh mesh messages (UWB position, mesh status) between proximesh_ros on this "
+                         "machine (UDP 127.0.0.1:47830 / 47831) and the Glyph. Needs the glyph_mesh_zone firmware")
     pre, _ = ap.parse_known_args()
     saved, problems = load_settings(os.path.expanduser(pre.settings))
     ap.set_defaults(**saved)
@@ -1521,6 +1525,9 @@ def main() -> None:
     log.rec = rec
     T.rover_statics(rec)
     rover = T.Rover(args.port, args.baud, args.tel_hz, rec, log)
+    if args.mesh_relay:
+        from teleop_mesh_relay import TeleopMeshRelay  # imported here: without the flag nothing of it runs
+        rover.mesh_relay = TeleopMeshRelay(rover.send, log=log)
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
@@ -1545,6 +1552,8 @@ def main() -> None:
 
     async def on_shutdown(app):
         drive.running = False
+        if rover.mesh_relay is not None:
+            rover.mesh_relay.stop()  # before the stop and disarm below: it sends nothing to the board after this
         drive.thread.join(0.5)
         for _ in range(3):
             rover.send({"t": "stop"})
@@ -1552,6 +1561,11 @@ def main() -> None:
         nav.stop()
         rec.stop()
         cam.stop()
+        if rover.mesh_relay is not None:
+            try:  # slow_sends should be 0 (README.md); the terminal may be gone (SSH dropped)
+                print("Mesh relay:", json.dumps(rover.mesh_relay.stats()), flush=True)
+            except OSError:
+                pass
 
     app = web.Application()
     app.router.add_get("/", app_state.index)

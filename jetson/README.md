@@ -474,6 +474,34 @@ rerun rrd verify fixed.rrd
 
 `rerun` comes with `pip install rerun-sdk`. Use the same version as the Jetson (`pip show rerun-sdk` there).
 
+## ProxiMesh mesh relay (`--mesh-relay`, optional)
+
+Off unless you pass the flag. With it, `teleop.py` and `teleop_web.py` also carry the messages of ProxiMesh's
+`proximesh_ros` package to the Glyph, over the serial link they already hold (two programs can't open one port). That
+package reads the UWB tag on the Jetson, and the Glyph's mesh link sends the rover's position on to the rest of the
+mesh.
+
+```bash
+python teleop.py --mesh-relay
+python teleop_web.py --mesh-relay
+```
+
+- **Loopback only.** The relay takes `{"t":"mesh","op":"pos",...}` and `{"t":"mesh","op":"status"}` on UDP
+  `127.0.0.1:47830`, and sends the board's `{"t":"mesh",...}` answers to `127.0.0.1:47831`. Everything else is
+  dropped: drive, arm, stop, settings and the mesh's own `on`, `off`, `hold`, `release`, `zone_on` and `zone_off`. It
+  can't move the rover. At most 30 messages a second go through.
+- **Driving comes first.** The relay has its own thread, never the drive thread, and writes one short line (about
+  130 bytes) at a time. On quit it stops before the rover is stopped and disarmed, then prints its counters
+  (`Mesh relay: {...}`). `slow_sends`, writes that took over 20 ms, should be 0.
+- **Firmware.** The Glyph must run the `glyph_mesh_zone` environment (see
+  [`firmware/MESH-LINK.md`](../firmware/MESH-LINK.md)). It holds the motors at zero until the mesh coordinator's
+  `run_enable` arrives. To drive without a coordinator, send `{"t":"mesh","op":"zone_off"}` from another link, e.g.
+  `curl -X POST http://ugv.local/api/cmd -d '{"t":"mesh","op":"zone_off"}'`; it lasts until the board restarts. On
+  the stock firmware, every relayed message shows up in the Log as *mesh: refused Unknown command: mesh*.
+- On the ProxiMesh side, launch `proximesh_ros` with `glyph_link:=relay` and no `glyph_port`.
+  `teleop_mesh_relay.py` is a copy of ProxiMesh's `platform/ros2/proximesh_ros/integration/teleop_mesh_relay.py`
+  (standard library only): update it from there rather than editing it here.
+
 ## Notes
 
 - The camera always runs, so you can see its frame rate. It only encodes and saves frames while recording. If it's

@@ -8,6 +8,7 @@
 #include "config.h"
 #include "leds.h"
 #include "log.h"
+#include "mesh.h"
 #include "motors.h"
 #include "net.h"
 #include "port.h"
@@ -530,6 +531,11 @@ static void handle(JsonObjectConst c, const Reply& r) {
     d["t"] = "cli";
     d["out"] = out;
     sendDoc(r, d);
+#ifdef TINK_PROXIMESH_MESH
+  } else if (!strcmp(t, "mesh")) {
+    JsonDocument d;
+    if (mesh::handle(c, d)) sendDoc(r, d);
+#endif
   } else {
     ack(r, t, false, String("Unknown command: ") + t);
   }

@@ -1,0 +1,9 @@
+{
+  "name": "ProxiMeshBridge",
+  "version": "0.1.0",
+  "description": "ProxiMesh IF-WIRE v2 codec and a minimal ESP-NOW leaf client for Arduino-ESP32",
+  "keywords": "esp-now, mesh, proximesh",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": { "srcDir": "src", "flags": "-Wall" }
+}
