@@ -29,6 +29,7 @@ bool portModeFromName(const char* s, PortMode& out) {
 static void setDefaults() {
   cfg = Config();
   cfg.nets.push_back({"HomeHub", "duckie-hub"});
+  TINK_BENCH_IDENTITY();  // bench environment only: the rover's names never come back, not even after a reset
 }
 
 static String colorHex(uint32_t c) {
@@ -305,6 +306,7 @@ uint32_t cfgPatch(JsonObjectConst p, bool secrets) {
       }
     }
   }
+  TINK_BENCH_IDENTITY();  // bench environment only: a settings change cannot bring the rover's names back
   return ch;
 }
 

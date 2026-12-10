@@ -95,6 +95,15 @@ enum : uint8_t { POS_FL = 0, POS_FR = 1, POS_RL = 2, POS_RR = 3 };
 inline bool posRight(uint8_t p) { return p & 1; }
 inline bool posRear(uint8_t p) { return p & 2; }
 
+// Bench identity (optional, only the glyph_mesh_zone_bench environment defines TINK_BENCH_AP_SSID and TINK_BENCH_NAME):
+// forces the hotspot name and the hostname/mDNS name over whatever is saved, so a bench board never shows up as the
+// rover ("Tink", ugv.local). Compiles to nothing in every other environment.
+#if defined(TINK_BENCH_AP_SSID) && defined(TINK_BENCH_NAME)
+#define TINK_BENCH_IDENTITY() (cfg.apSsid = TINK_BENCH_AP_SSID, cfg.name = TINK_BENCH_NAME)
+#else
+#define TINK_BENCH_IDENTITY() ((void)0)
+#endif
+
 void cfgLoad();
 void cfgSave();
 void cfgReset();
