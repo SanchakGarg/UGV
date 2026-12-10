@@ -1,18 +1,30 @@
 # ProxiMesh mesh link
 
 Optional ESP-NOW link that makes the rover appear in a ProxiMesh mesh and lets the mesh coordinator hold it. It is
-compiled only into two extra PlatformIO environments. The default `glyph` environment does not contain it.
+compiled only into extra PlatformIO environments. The default `glyph` environment does not contain it.
 
 | Env | Mesh | Zone-aware at boot |
 |---|---|---|
 | `glyph` (default) | not compiled | no |
 | `glyph_mesh` | on, announces itself | no (a `mesh` command turns it on) |
 | `glyph_mesh_zone` | on | yes: held until the coordinator's `run_enable` arrives |
+| `glyph_mesh_zone_bench` | same as `glyph_mesh_zone` | yes; for a spare bench board, see "Bench board" below |
 
 Build and flash are the same as the default environment, for example `pio run -e glyph_mesh` and
 `pio run -e glyph_mesh -t upload`; the image is `.pio/build/glyph_mesh/firmware.bin`. Set `TINK_MESH_NODE_ID`
 (30 is the ID the ProxiMesh demonstration registers for the UGV), `TINK_MESH_NET_ID` (and optionally
 `TINK_MESH_COORD_ID`) in `platformio.ini` to match the mesh.
+
+### Bench board (`glyph_mesh_zone_bench`)
+
+A spare Glyph used for testing must never look like the rover. This environment extends `glyph_mesh_zone` and forces the
+hotspot name to `PM-UGV-Bench` and the hostname and mDNS name to `pm-ugv-bench` (`pm-ugv-bench.local`). The names are
+forced after the saved settings are loaded (and after every settings change or reset), so an old saved config cannot
+bring back `Tink` or `ugv.local`. They are set by the `TINK_BENCH_AP_SSID` and `TINK_BENCH_NAME` build flags; without
+them, which is every other environment, the hook compiles to nothing.
+
+The mesh node ID stays 30. The bench board stands in for the UGV only while the real UGV is off: never power both on
+the same mesh at once, because two nodes with ID 30 would overwrite each other's status and position.
 
 ## What it does
 
