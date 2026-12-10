@@ -56,6 +56,11 @@ pio device monitor          # serial console, 115200
 - **USB is the native USB-Serial/JTAG** (`ARDUINO_USB_CDC_ON_BOOT=1`). UART0 (GPIO43/44) drives M4, so don't use it
   as a console.
 
+### ProxiMesh mesh link (optional)
+
+`pio run -e glyph_mesh` builds a variant that joins a ProxiMesh ESP-NOW mesh and can hold the rover on the mesh coordinator's
+command. The default build does not contain it; see [MESH-LINK.md](MESH-LINK.md).
+
 ### Over Wi-Fi (OTA)
 
 Once the board runs this firmware and is on your network (or you're on its hotspot), it can be updated without the
