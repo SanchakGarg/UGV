@@ -286,6 +286,13 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
 - **Camera, for tracking:** exposure is limited to 8 ms (`--max-exposure`, Settings), so a turn smears less (in
   dim light the picture gets noisier instead: more light helps), and navigation's frames come at 20 fps
   (`--nav-fps`, Settings). Raise that only while `ms/frame` stays under 1000/fps.
+- **Camera focal length (`FOCAL_SCALE` in vslam.py: 1.03).** The OAK-D Lite's colour lens stretches the picture
+  toward its edges and the tracker doesn't undo that, so every turn looked 2-3% bigger than it was. Turning on the
+  spot five times at a corridor crossing, it lost 8.5° of heading per turn and drew each wall as a fan, and the
+  drive back came out 35° off the drive there; with the focal length 3% longer, 0.3-0.8° per turn, and the two
+  line up. **Maps saved before this were drawn with the old value: make them again.** Another camera or picture
+  size: record it turning on the spot a few times and replay that with `python nav.py REC.rrd --focal-scale 1.0`
+  (then 1.03, 1.06, ...): the right value draws each wall once.
 - **Driving straight.** It steers at the point `lookahead` (0.5 m) ahead of where it is on the path. (Before, that
   point was measured from the path's nearest corner and stood still while the rover drove up to it, so the
   steering got sharper until the next plan, and the rover weaved even on a perfect map.) It keeps the path it's

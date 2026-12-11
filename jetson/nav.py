@@ -75,6 +75,7 @@ OPTIONS = dict(
     map_hz=5.0,          # depth frames added to the map per second
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
+    focal_scale=V.FOCAL_SCALE,  # the colour camera's focal length over what its calibration says (vslam.py)
     rover_len=0.36, rover_width=0.35,   # over the tyres
     predict=True,        # steer from the heading the commands already sent will lead to (needs a measured delay)
     compass=True,        # pull the heading slowly toward the board's BNO055 compass (only when it's fully calibrated)
@@ -785,7 +786,7 @@ class NavCore:
 
     def __init__(self, K640, calib_json, cam_xyz, o, log=print, R_bc=V.R_BC_DEFAULT):
         self.o, self.log = o, log
-        self.K = np.asarray(K640, float)
+        self.K = V.scaled_K(K640, o.focal_scale)  # the OAK's calibration is a little off: see V.FOCAL_SCALE
         self.R_bc, self.R_cb = R_bc, R_bc.T
         self.cam_xyz = np.asarray(cam_xyz, float)
         R_ci = V.oak_imu_to_cam(calib_json) if calib_json else None
@@ -2104,6 +2105,10 @@ def main() -> None:
     ap.add_argument("--start", type=float, default=0.0, help="replay from this many seconds into the recording")
     ap.add_argument("--until", type=float, help="...and stop this many seconds in")
     ap.add_argument("--out", help="output prefix (default: next to the recording)")
+    ap.add_argument("--focal-scale", type=float, default=V.FOCAL_SCALE,
+                    help=f"the colour camera's focal length over what its calibration says (default {V.FOCAL_SCALE}): "
+                         "replay a drive that turns on the spot a few times with a few values; the right one draws "
+                         "each wall once instead of as a fan")
     a = ap.parse_args()
 
     import cv2
@@ -2124,7 +2129,7 @@ def main() -> None:
         K640[0] *= 640 / d["res"][0]
         K640[1] *= 360 / d["res"][1]
     cam_xyz = d["mount_t"] if d["mount_t"] is not None else V.CAM_XYZ_DEFAULT
-    o = options(speed=a.speed)
+    o = options(speed=a.speed, focal_scale=a.focal_scale)
     core = NavCore(K640, d["calib"] or "", cam_xyz, o, log=lambda *x: print(" ", x[0]))
     truth = None
     if a.locate:

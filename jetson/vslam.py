@@ -39,6 +39,20 @@ warnings.filterwarnings("ignore", message="All-NaN slice")  # pixels with no dep
 FEAT_W, FEAT_H = 960, 540           # features are found at this size (the video is 1080p or more)
 R_BC_DEFAULT = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)  # camera (x right, y down, z fwd) -> rover
 CAM_XYZ_DEFAULT = np.array([0.15, 0.0, 0.10])
+# The colour camera's focal length is this much longer than the OAK's calibration gives for the 640x360 picture
+# (its lens bends the picture outward, which isn't corrected). With 1.0, every turn on the spot looked 2-3%
+# bigger than it was: an OAK-D Lite AF turning on the spot five times lost 8.5° of heading per turn and drew the
+# walls as a fan; at 1.03, 0.3-0.8° per turn. Another camera or picture size: record it turning on the spot a few
+# times and replay that (nav.py or vslam.py, --focal-scale) with a few values; the right one draws each wall once.
+FOCAL_SCALE = 1.03
+
+
+def scaled_K(K640, scale=FOCAL_SCALE):
+    """The pinhole with its focal length times `scale` (the centre stays)."""
+    K = np.array(K640, float)
+    K[0, 0] *= scale
+    K[1, 1] *= scale
+    return K
 
 # ------------------------------------------------------------------------------------------ rotation helpers
 
@@ -736,6 +750,8 @@ def main() -> None:
                     help="camera position on the rover, m (x fwd, y left, z up), if the recording doesn't say")
     ap.add_argument("--feat-width", type=int, default=FEAT_W,
                     help=f"px: the width features are found at (default {FEAT_W}; 640 is faster)")
+    ap.add_argument("--focal-scale", type=float, default=FOCAL_SCALE,
+                    help=f"the colour camera's focal length over what its calibration says (default {FOCAL_SCALE})")
     ap.add_argument("--every", type=int, default=1,
                     help="use every Nth video frame only, to see how tracking does on a slower computer")
     ap.add_argument("--out", help="output prefix (default: next to the recording)")
@@ -758,6 +774,7 @@ def main() -> None:
         K640 = K640.copy()
         K640[0] *= 640 / d["res"][0]
         K640[1] *= 360 / d["res"][1]
+    K640 = scaled_K(K640, a.focal_scale)
     R_bc = d["mount_R"] if d["mount_R"] is not None else R_BC_DEFAULT
     cam_xyz = np.array(a.cam_xyz) if a.cam_xyz else d["mount_t"] if d["mount_t"] is not None else CAM_XYZ_DEFAULT
     mount_note = "from the recording" if d["mount_R"] is not None else "default (not in this recording)"
