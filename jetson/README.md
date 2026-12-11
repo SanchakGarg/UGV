@@ -263,6 +263,23 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   shows where the time goes: `delay: camera → Jetson 12 ms, waiting 3 ms, tracking 15 ms, command → wheels turning
   350 ms (170°/s at full)`. Until it has seen a few turns (or with `predict` off in `OPTIONS`) it steers from the
   last pose as before.
+- **Compass against drift.** The camera's heading is right from moment to moment but drifts over minutes; the
+  board's BNO055 compass doesn't drift but is noisy and gets pulled off near steel and motors. So navigation learns
+  the angle between its map and magnetic north (a few steady seconds after it starts, or from a saved map), then
+  turns its heading a little toward the compass's each frame (10 s to close a gap, `compass_tau`). A gap that
+  grows faster than 3°/s is the compass being disturbed: it's ignored until it comes back (after a minute, north
+  is learnt again), and so is a gap over 30° (`compass_gate`). On a fixed map that just matched, the map wins.
+  The panel shows *compass: ok (camera 2° off)*, *disturbed*, or *not calibrated (0/3)*: it's used only once the
+  BNO055's magnetometer is calibrated **3/3**. In a replay with 0.2°/s of drift added it kept the heading within
+  2° (11° without), and a 25° disturbance for 20 s moved it by less than 5°. `compass=False` in `OPTIONS` turns it
+  off.
+  **Calibrating the compass:** on the board's page, IMU section, with the rover's electronics on: pick the rover up
+  and turn it slowly through a figure of eight, and in each direction (nose up, down, on each side) until *mag*
+  shows 3, then press *Save calibration*. Do it in the room it drives in, away from big steel; the board restores
+  it at every start (the magnetometer often needs a turn or two before it says 3 again).
+- **Camera, for tracking:** exposure is limited to 8 ms (`--max-exposure`, Settings), so a turn smears less (in
+  dim light the picture gets noisier instead: more light helps), and navigation's frames come at 20 fps
+  (`--nav-fps`, Settings). Raise that only while `ms/frame` stays under 1000/fps.
 - **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
   depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
   up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the

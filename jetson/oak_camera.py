@@ -114,6 +114,12 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
                 cam.initialControl.setManualFocus(lens)
                 _put(out, ("log", f"Camera: focus locked at lens position {lens}"
                                   + (" (as calibrated)" if focus == "calib" else ""), "i"))
+            exp_us = int(float(pf.get("max_exposure") or 0) * 1000)
+            if exp_us > 0:  # short exposures: less blur when the rover turns (the OAK raises the gain instead)
+                try:
+                    cam.initialControl.setAutoExposureLimit(exp_us)
+                except Exception as e:
+                    _put(out, ("log", f"Camera: couldn't limit the exposure: {e}", "w"))
         if colour_on:
             rgb = cam.requestOutput(size, dai.ImgFrame.Type.NV12, fps=fps)  # the one and only colour output
             venc = p.create(dai.node.VideoEncoder).build(rgb, frameRate=fps,
@@ -132,8 +138,16 @@ def _session(pf: dict, bitrate: int, out, stop) -> int:
             nq = small.createOutputQueue(maxSize=2, blocking=False)  # only the newest matters
         if depth_on:
             dfps = pf["depth_fps"]
-            left = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B).requestOutput((640, 480), fps=dfps)
-            right = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C).requestOutput((640, 480), fps=dfps)
+            lcam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B)
+            rcam = p.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C)
+            exp_us = int(float(pf.get("max_exposure") or 0) * 1000)
+            for c in (lcam, rcam) if exp_us > 0 else ():
+                try:
+                    c.initialControl.setAutoExposureLimit(exp_us)
+                except Exception:
+                    pass
+            left = lcam.requestOutput((640, 480), fps=dfps)
+            right = rcam.requestOutput((640, 480), fps=dfps)
             preset = dai.node.StereoDepth.PresetMode.__members__.get(pf.get("depth_preset", "FAST_DENSITY"),
                                                                      dai.node.StereoDepth.PresetMode.DEFAULT)
             stereo = p.create(dai.node.StereoDepth).build(left, right, presetMode=preset)

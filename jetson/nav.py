@@ -48,7 +48,8 @@ OPTIONS = dict(
     res=0.05,            # occupancy grid cell
     plan_res=0.10,       # planning cell
     max_range=4.0,       # depth beyond this isn't mapped (too noisy)
-    robot_radius=0.24,   # half the rover's diagonal (36 x 25 cm) plus a little: closer to a wall is off limits
+    robot_radius=0.30,   # half the rover's diagonal (36 x 35 cm over the tyres: 0.25 m) plus 5 cm: the path's middle
+                         # stays this far from obstacles (a tyre caught on corners with 2 cm)
     robot_height=0.30,   # obstacles higher than this (plus 10 cm) are passed under (tables)
     obst_min=0.06,       # higher than this above the floor is an obstacle
     cam_height=None,     # camera above the floor; None: found from the depth
@@ -67,8 +68,12 @@ OPTIONS = dict(
     map_hz=5.0,          # depth frames added to the map per second
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
-    rover_len=0.36, rover_width=0.25,
+    rover_len=0.36, rover_width=0.35,   # over the tyres
     predict=True,        # steer from the heading the commands already sent will lead to (needs a measured delay)
+    compass=True,        # pull the heading slowly toward the board's BNO055 compass (only when it's fully calibrated)
+    compass_cal=3,       # BNO055 magnetometer calibration (0-3) needed to use it
+    compass_tau=10.0,    # s: how slowly (the camera is right over seconds; the compass over minutes)
+    compass_gate=30.0,   # degrees: a bigger disagreement is a magnetic disturbance (steel, motors), not drift
     live_keep=15.0,      # fixed map: s for what depth shows differently from the map (new obstacles) to fade by 1/e
 )
 HIT, MISS, L_MIN, L_MAX = 0.85, -0.4, -2.0, 3.5
@@ -756,6 +761,17 @@ class NavCore:
         self.pose_t = 0.0
         self.age = 0.0                        # how old the newest frame was when it was used (s)
         self.lat = None                       # (camera to the worker, held in the worker) for the last frame, s
+        self.comp = collections.deque()       # (time, rover heading from the BNO055)
+        self.mag_cal = None                   # its magnetometer's calibration, 0-3
+        self.comp_off = None                  # map heading minus compass heading (fixed once learned; saved)
+        self.comp_learn = []                  # (t, offset) while learning it
+        self.comp_t = None
+        self.comp_sm = None                   # camera minus compass, smoothed
+        self.comp_hist = collections.deque()  # (t, that plus the corrections made): for how fast it changes
+        self.comp_corr = 0.0                  # heading turned toward the compass so far
+        self.comp_dist = None                 # (since, disagreement before) while the compass is pulled off
+        self.comp_hold = -1e9
+        self.comp_state, self.comp_err = "off", None
 
 
     # ---- inputs
@@ -765,9 +781,97 @@ class NavCore:
                 self.oak.add_gyro(s[0], s[4:7])
                 self.oak.add_acc(s[0], s[1:4])
 
-    def add_bno(self, t, q_wxyz):
+    def add_bno(self, t, q_wxyz, mag_cal=None):
         w, x, y, z = q_wxyz
         self.bno.add_q(t, (x, y, z, w))
+        R = V.quat_to_R(x, y, z, w)  # the board's axes are the rover's (x forward, z up)
+        self.comp.append((t - self.bno.lag, math.atan2(R[1, 0], R[0, 0])))
+        while self.comp and t - self.comp[0][0] > 5.0:
+            self.comp.popleft()
+        if mag_cal is not None:
+            self.mag_cal = int(mag_cal)
+
+    def compass_at(self, t):
+        """The BNO055's rover heading at t, or None (none within 0.15 s)."""
+        if not self.comp:
+            return None
+        k = min(range(len(self.comp)), key=lambda i: abs(self.comp[i][0] - t))
+        return self.comp[k][1] if abs(self.comp[k][0] - t) < 0.15 else None
+
+    def use_compass(self, t, mode):
+        """The camera's heading is right from frame to frame but drifts; the compass is noisy and disturbed near steel
+        and motors but doesn't drift. Learn the angle between the map and magnetic north (a few steady seconds),
+        then turn the map's heading toward the compass's a little each frame (tau seconds to close the gap), but
+        only while the two disagree steadily and by less than the gate: a sudden or big difference is the
+        compass being pulled off, not the camera drifting. On a fixed map that just matched, the map wins."""
+        o = self.o
+        if not o.compass or not self.located or self.pose is None:
+            self.comp_state = "off"
+            return
+        yb = self.compass_at(t)
+        if yb is None:
+            self.comp_state = "no compass"
+            return
+        if self.mag_cal is None or self.mag_cal < o.compass_cal:
+            self.comp_state = f"not calibrated ({self.mag_cal if self.mag_cal is not None else '?'}/3)"
+            self.comp_learn = []
+            return
+        yaw = self.pose[2]
+        if self.comp_off is None:
+            if mode != "visual":
+                return
+            self.comp_learn.append((t, wrap(yaw - yb)))
+            self.comp_learn = [h for h in self.comp_learn if t - h[0] < 3.0]
+            if len(self.comp_learn) >= 15 and t - self.comp_learn[0][0] > 2.0:
+                a = np.array([h[1] for h in self.comp_learn])
+                m = math.atan2(np.sin(a).mean(), np.cos(a).mean())
+                if np.degrees(np.std([wrap(v - m) for v in a])) < 4.0:  # steady (the compass is a degree or two noisy)
+                    self.comp_off = m
+                    self.comp_sm = None
+                    self.log(f"Navigation: compass in use (map is {math.degrees(m):.0f}° from magnetic north)")
+            self.comp_state = "learning"
+            return
+        e = wrap(yb + self.comp_off - yaw)
+        last, self.comp_t = self.comp_t, t
+        dt = 0.0 if last is None else max(0.0, t - last)
+        # smoothed over about a second: the compass's noise averages out, a disturbance or drift doesn't
+        prev = self.comp_sm
+        self.comp_sm = e if prev is None else wrap(prev + min(1.0, dt / 1.0) * wrap(e - prev))
+        self.comp_err = self.comp_sm
+        # how fast the disagreement grows over the last second (leaving out the corrections made here): the camera
+        # drifts slower than 3°/s; a steel door, a radiator or the motors' current pull the compass faster
+        self.comp_hist.append((t, self.comp_sm + self.comp_corr))
+        while len(self.comp_hist) > 2 and t - self.comp_hist[1][0] >= 1.0:
+            self.comp_hist.popleft()
+        t0, v0 = self.comp_hist[0]
+        now_v = self.comp_sm + self.comp_corr
+        if t - t0 >= 0.8 and math.degrees(abs(now_v - v0)) / (t - t0) > 3.0:
+            if self.comp_dist is None:  # remember what it was before it was pulled off
+                self.comp_dist = (t, v0)
+            self.comp_hold = t + 2.0
+        if self.comp_dist is not None:
+            ts, base = self.comp_dist
+            if t < self.comp_hold or abs(now_v - base) > math.radians(5):
+                if t - ts > 60.0:  # a minute and it hasn't come back: the field is different here; learn anew
+                    self.comp_dist, self.comp_off = None, None
+                    self.comp_learn, self.comp_hist = [], collections.deque()
+                    self.log("Navigation: compass off for a minute (magnetic disturbance): learning north again", "w")
+                self.comp_state = "disturbed"
+                return
+            self.comp_dist = None  # back to where it was: the disturbance has passed
+        if abs(self.comp_sm) > math.radians(o.compass_gate):
+            self.comp_state = "disagrees"
+            return
+        if self.fixed and self.now_t - self.fix_t < 2.0:
+            self.comp_state = "ok (map)"
+            return
+        self.comp_state = "ok"
+        g = min(1.0, dt / o.compass_tau)
+        s = self.slam
+        R = rot_z(g * self.comp_sm)
+        c = s.p_wc.copy()
+        self._move(R, c - R @ c, max(0, len(s.kfs) - s.LOCAL_KFS))
+        self.comp_corr += g * self.comp_sm
 
     def add_depth(self, png, t):
         self.depth.add(png, t)
@@ -846,6 +950,7 @@ class NavCore:
         while self.yaw_hist and t - self.yaw_hist[0][0] > 15:
             self.yaw_hist.popleft()
 
+        self.use_compass(t, mode)
         if self.home is None and self.located:
             self.home = self.pose[:2]
             self.home_pose = (*self.pose, float(p_wc[2]))
@@ -1206,6 +1311,7 @@ class NavCore:
             tmp, version=MAP_VERSION, name=name, saved=time.time(),
             L=L, been=self.grid.been, origin=[self.grid.x0, self.grid.y0], res=self.grid.res,
             cam_h=-1.0 if self.floor.h is None else self.floor.h,
+            comp_off=np.nan if self.comp_off is None else self.comp_off,
             home=np.array(self.home_pose if self.home_pose else (*self.home, 0.0, 0.0), float),
             pose=np.array(self.pose if self.pose else (0.0, 0.0, 0.0)), trail=np.array(self.trail).reshape(-1, 2),
             track=np.array(self.track, np.float64).reshape(-1, 4),
@@ -1230,6 +1336,8 @@ class NavCore:
         self.fixed = bool(fixed)
         g.base = g.L.copy() if self.fixed else None
         self.relax_t = None
+        self.comp_off = float(m["comp_off"]) if "comp_off" in m and np.isfinite(m["comp_off"]) else None
+        self.comp_learn, self.comp_t = [], None
         if "cam_h" in m and float(m["cam_h"]) > 0 and not self.floor.fixed:
             self.floor.h = float(m["cam_h"])
         h = [float(v) for v in m["home"]]
@@ -1267,6 +1375,8 @@ class NavCore:
         s["trail"] = [[round(x, 2), round(y, 2)] for x, y in self.trail[-400:]]
         s["cmd"] = list(self.cmd)
         s["age"] = round(self.age * 1000)
+        s["compass"] = {"st": self.comp_state, "cal": self.mag_cal,
+                        "err": None if self.comp_err is None else round(math.degrees(self.comp_err), 1)}
         if self.lat is not None:
             s["lat"] = [round(self.lat[0] * 1000), round(self.lat[1] * 1000)]
         if self.resp is not None:
@@ -1427,7 +1537,7 @@ def _handle(core, m, log, maps_dir=None):
     elif k == "imu":
         core.add_imu(m[1])
     elif k == "bno":
-        core.add_bno(m[1], m[2])
+        core.add_bno(m[1], m[2], m[3] if len(m) > 3 else None)
     elif k == "board":
         core.board.update(m[1])
     elif k == "cmd":
@@ -1723,9 +1833,10 @@ class NavLink:
         if tel is None:
             return
         self._put(("board", {"arm": bool(tel.get("arm")), "es": bool(tel.get("es")), "src": tel.get("src", "")}))
-        q = (tel.get("imu") or {}).get("q")
+        imu = tel.get("imu") or {}
+        q, cal = imu.get("q"), imu.get("cal")
         if q and len(q) == 4:
-            self._put(("bno", t, q))
+            self._put(("bno", t, q, cal[3] if isinstance(cal, list) and len(cal) == 4 else None))
 
     def command(self, op, **args):
         if op == "start":

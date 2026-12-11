@@ -581,7 +581,7 @@ function fillSettings() {
   form.focus_mode.value = typeof v.focus === "number" ? "manual" : v.focus;
   form.focus_lens.value = typeof v.focus === "number" ? v.focus : 120;
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
-  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn_speed", "rate", "client_timeout", "tel_hz", "out", "nav_turn"])
+  for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn_speed", "rate", "client_timeout", "tel_hz", "out", "nav_turn", "max_exposure", "nav_fps"])
     form[k].value = v[k];
   form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
@@ -601,7 +601,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn_speed: num("turn_speed"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_explore: form.nav_explore.checked, nav_turn: num("nav_turn"),
+    nav_explore: form.nav_explore.checked, nav_turn: num("nav_turn"), max_exposure: num("max_exposure"), nav_fps: num("nav_fps"),
   };
 }
 
@@ -714,6 +714,8 @@ function renderNav() {
       `${n.lat ? ` · delay: camera → Jetson ${n.lat[0]} ms, waiting ${n.lat[1]} ms, tracking ${n.ms} ms` :
         n.age != null ? ` · frame ${n.age} ms old` : ""}` +
       `${n.resp ? `, command → wheels turning ${Math.round(n.resp[0] * 1000)} ms (${n.resp[1]}°/s at full)` : ""}` +
+      `${n.compass && n.compass.st !== "off" ? ` · compass: ${n.compass.st}${n.compass.err != null && n.compass.st.startsWith("ok")
+        ? ` (camera ${Math.abs(n.compass.err).toFixed(0)}° off)` : ""}` : ""}` +
       `${n.cam_h ? ` · camera ${(n.cam_h * 100).toFixed(0)} cm up` : ""}` +
       `${n.front != null && n.front < 1.5 ? ` · ${n.front.toFixed(2)} m clear ahead` : ""}</span>`;
   } else $("navTrack").innerHTML = '<span class="dim">–</span>';

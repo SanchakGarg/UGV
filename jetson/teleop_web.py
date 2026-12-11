@@ -143,7 +143,8 @@ class SysStats:
 # What the page can change. Saved settings are the next run's defaults; a flag on the command line still wins.
 
 REC_SIZES = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720]]
-CAMERA_KEYS = ("video", "fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close", "focus")
+CAMERA_KEYS = ("video", "fps", "record_size", "bitrate", "depth", "depth_fps", "depth_preset", "depth_close", "focus",
+               "max_exposure", "nav_fps")
 DEPTH_PRESETS = ["DEFAULT", "ROBOTICS", "FAST_ACCURACY", "ACCURACY", "FAST_DENSITY", "DENSITY", "HIGH_DETAIL"]
 
 
@@ -204,6 +205,8 @@ EDITABLE = {
     "depth_fps": _num(float, 1, 30),
     "depth_preset": _choice(DEPTH_PRESETS),
     "depth_close": bool,
+    "max_exposure": _num(float, 0, 33),
+    "nav_fps": _num(float, 5, 30),
     "focus": _focus,
     "speed": _num(float, 0.05, 1.0),
     "turn_speed": _num(float, 0.05, 1.0),
@@ -643,7 +646,7 @@ class Camera:
         step = self.ladder_step()
         self.profile = dict(rec=step["size"], fps=step["fps"], colour=colour, depth=depth, depth_fps=step["depth_fps"],
                             depth_preset=self.a.depth_preset, depth_close=self.a.depth_close, focus=self.a.focus,
-                            nav=nav, nav_fps=self.a.nav_fps, why=step["why"])
+                            max_exposure=self.a.max_exposure, nav=nav, nav_fps=self.a.nav_fps, why=step["why"])
         self.q = self.ctx.Queue(maxsize=64)
         self.stop_ev = self.ctx.Event()
         self.proc = self.ctx.Process(target=target, args=(self.profile, self.a.bitrate, self.q, self.stop_ev),
@@ -1497,7 +1500,12 @@ def main() -> None:
     ap.add_argument("--nav-turn", type=float, default=N.OPTIONS["k_turn"],
                     help=f"navigation's steering strength: turn command per radian off course (default "
                          f"{N.OPTIONS['k_turn']}; higher turns harder but overshoots, lower may not turn at all)")
-    ap.add_argument("--nav-fps", type=float, default=15, help="navigation's camera frames per second (default 15)")
+    ap.add_argument("--nav-fps", type=float, default=20,
+                    help="navigation's camera frames per second (default 20; more follows turns better, if the "
+                         "tracking keeps up: see ms/frame)")
+    ap.add_argument("--max-exposure", type=float, default=8,
+                    help="longest exposure the cameras may use, ms (default 8: less motion blur when turning, more "
+                         "noise in the dark; 0 = no limit)")
     ap.add_argument("--maps", default=N.MAPS_DIR, help=f"folder for saved navigation maps (default {N.MAPS_DIR})")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
