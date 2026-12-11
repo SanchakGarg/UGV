@@ -27,7 +27,11 @@ function connect() {
   };
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.t === "state") { st = m; render(); }
+    if (m.t === "state") {
+      // the trail comes once a second (it's the longest part): keep the last one in between
+      if (m.nav && m.nav.trail_kept && st && st.nav && st.nav.trail) m.nav.trail = st.nav.trail;
+      st = m; render();
+    }
     else if (m.t === "pong") rtt = performance.now() - m.ts;
     else if (m.t === "settings") settingsSaved(m);
   };

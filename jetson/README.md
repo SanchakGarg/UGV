@@ -322,6 +322,11 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   touching. Something that appears already that close (a foot stepped in front of it) is never seen at all:
   turn on *depth close* (Settings → camera: extended disparity, down to ~20 cm; navigation then remembers less).
   Something removed while too close to see keeps it waiting: drive it back a little.
+- **The page keeps up on slow Wi-Fi.** The page's state used to go ten times a second whatever the link carried:
+  on a weak connection the states queued up and the page showed the rover seconds late (in a test with a 50 kB/s
+  link, 2-3 s and growing), with the Jetson idle. Now a browser whose last state hasn't left gets none until it
+  has, so it always shows the newest (80 ms in the same test), and a slow phone doesn't hold up the laptop; the
+  trail, the longest part, goes once a second.
 - **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
   depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
   up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the

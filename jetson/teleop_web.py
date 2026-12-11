@@ -1139,20 +1139,34 @@ class App:
                 self.rover.send(self.host_status())
 
     async def broadcast(self):
+        """The page's state, ten times a second, to each browser whose last one has left. Sent regardless, a slow
+        link (weak Wi-Fi, a phone at the edge of it) queued them up and the page showed the rover seconds late,
+        however idle the Jetson; now that browser just gets fewer, each the newest. The trail (the longest part)
+        goes at most once a second; the page keeps the last one."""
         while True:
             await asyncio.sleep(0.1)
             if not self.sockets:
                 continue
             st = self.state()
+            nav = st.get("nav") or {}
+            short = dict(st, nav=dict({k: v for k, v in nav.items() if k != "trail"}, trail_kept=True)) \
+                if "trail" in nav else st
+            now = time.monotonic()
             for ws, info in list(self.sockets.items()):
+                tr = info.get("tr")
+                if tr is not None and tr.get_write_buffer_size() > 0:
+                    continue  # the last one is still on its way
                 items = self.log.since(info["log_seq"])
-                if items:
-                    info["log_seq"] = items[-1][0]
-                msg = dict(st, log=[i[1:] for i in items])
+                full = now - info.get("trail_t", 0.0) >= 1.0
+                msg = dict(st if full else short, log=[i[1:] for i in items])
                 try:
                     await ws.send_str(json.dumps(msg, separators=(",", ":")))
                 except Exception:
-                    pass
+                    continue
+                if items:
+                    info["log_seq"] = items[-1][0]
+                if full:
+                    info["trail_t"] = now
 
     # ---- commands from a browser
 
@@ -1302,7 +1316,8 @@ class App:
         await ws.prepare(request)
         self.next_id += 1
         cid = f"c{self.next_id}"
-        self.sockets[ws] = {"id": cid, "log_seq": max(0, self.log.seq - 40)}
+        self.sockets[ws] = {"id": cid, "log_seq": max(0, self.log.seq - 40), "tr": request.transport}
+        self._low_water(request, sndbuf=16 * 1024, lowat=8 * 1024)  # a few states at most wait in the kernel
         self.log(f"Browser connected ({request.remote})")
         try:
             async for msg in ws:
@@ -1328,14 +1343,14 @@ class App:
             self.log(f"Browser disconnected ({request.remote})")
         return ws
 
-    def _low_water(self, request) -> None:
+    def _low_water(self, request, sndbuf=None, lowat=None) -> None:
         """A small kernel buffer for this viewer, so a slow link backs up where frames can be dropped (see Live)."""
         sock = request.transport.get_extra_info("socket") if request.transport else None
         if sock is None:
             return
-        lowat = getattr(socket, "TCP_NOTSENT_LOWAT", 25 if sys.platform.startswith("linux") else None)
-        for level, opt, val in ((socket.SOL_SOCKET, socket.SO_SNDBUF, self.live.SNDBUF),
-                                (socket.IPPROTO_TCP, lowat, self.live.LOWAT)):
+        opt_lowat = getattr(socket, "TCP_NOTSENT_LOWAT", 25 if sys.platform.startswith("linux") else None)
+        for level, opt, val in ((socket.SOL_SOCKET, socket.SO_SNDBUF, sndbuf or self.live.SNDBUF),
+                                (socket.IPPROTO_TCP, opt_lowat, lowat or self.live.LOWAT)):
             if opt is not None:
                 try:
                     sock.setsockopt(level, opt, val)
