@@ -209,8 +209,13 @@ A map can be kept and used again, so the rover doesn't have to explore a place e
   along it. Taps on the map are ignored until then.
 - **📍 at the start** is the fallback: put the rover where the map was started, facing the same way, and press it.
   It's the only way for maps without keyframes (made before this version); saving such a map again adds them.
-- **While it drives on a saved map** it keeps checking against the keyframes and pulls its position half way back
-  to the map each time (*drift fixes* in the panel), so the walls line up with the saved ones.
+- **While it drives on a saved map** it keeps checking against the keyframes (*drift fixes* in the panel, with
+  the size of the last one), so the walls line up with the saved ones. A fix isn't applied in one go: the pose
+  glides there (at most 4°/s and 15 cm/s, `fix_rate_yaw` / `fix_rate_pos`), so the rover doesn't swerve after
+  it. The looks of the last 4 s (`fix_window`) are combined: if they lie on a steady line (drift), it follows
+  the line; if they jump about (a place mapped twice, a little apart, so the map disagrees with itself) it uses
+  their average and drives straight between them instead of zigzagging from one to the other. A recording made
+  while navigating has them as `nav/corr` (last fix cm and degrees, and what's still being worked in).
 - **🔒 fix map: map once, then only drive on it.** Drive around once to make the map, then press *🔒 fix map*
   (a loaded map starts fixed). From then on:
   - the map stays as it was: the rover only finds itself on it. It checks against the map's keyframes about three
@@ -280,6 +285,14 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
 - **Camera, for tracking:** exposure is limited to 8 ms (`--max-exposure`, Settings), so a turn smears less (in
   dim light the picture gets noisier instead: more light helps), and navigation's frames come at 20 fps
   (`--nav-fps`, Settings). Raise that only while `ms/frame` stays under 1000/fps.
+- **Driving straight.** It steers at the point `lookahead` (0.5 m) ahead of where it is on the path. (Before, that
+  point was measured from the path's nearest corner and stood still while the rover drove up to it, so the
+  steering got sharper until the next plan, and the rover weaved even on a perfect map.) It keeps the path it's
+  on unless it has come 35 cm off it, a new one is clearly shorter, or something now blocks it anywhere along it
+  (`path_keep`), so a new plan every second doesn't shift the line. Heading errors under 2° (`straight_tol`) aren't
+  steered at. In a simulation with a map that disagreed with itself by ±8-15 cm and ±2-3°, the rover went from
+  2-5 left/right swaps per metre to 0.1-0.8, and on a consistent map from 0.3 swaps per metre and 10 cm of
+  wander to none.
 - **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
   depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
   up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the

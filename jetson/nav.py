@@ -60,6 +60,13 @@ OPTIONS = dict(
                          # depth, tracking, the drive loop, the motors' ramp: a few tenths of a second) and a strong
                          # correction overshoots (a 90 degree turn swings to 180 and back; straight lines zigzag)
     lookahead=0.5,
+    straight_tol=2.0,    # degrees: heading errors smaller than this aren't steered at while driving (noise, and the
+                         # skid-steer scrub, would make every tiny correction a wiggle)
+    path_keep=True,      # keep following the current path unless a new one is clearly better (or this one is blocked)
+    fix_rate_yaw=4.0,    # deg/s: a drift fix from the map is worked in at most this fast...
+    fix_rate_pos=0.15,   # m/s: ...and this, so the pose glides instead of jumping (which made the rover weave)
+    fix_window=4.0,      # s: drift fixes are averaged over this long (where the map disagrees with itself, looks
+                         # alternate between two answers: the average is in between, and the rover drives straight)
     goal_tol=0.25,       # arrived when this close
     stop_dist=0.40,      # stop if something is this close in front (from the front of the rover)
     slow_dist=1.0,       # slow down from here
@@ -442,13 +449,23 @@ class Planner:
             i = j
         return out
 
-    def blocked(self, path, start_idx=0):
-        """True if the path now crosses a cell that's off limits (something new appeared on it)."""
-        for x, y in path[start_idx:]:
-            i, j = self.cell(x, y)
-            if self.inside(i, j) and not np.isfinite(self.cost[i, j]):
-                return True
-        return False
+    def blocked(self, path, start_idx=0, near=None):
+        """True if the path now crosses a cell that's off limits (something new appeared on it), anywhere along
+        it from segment start_idx on, not just at its corners (a straightened path has them metres apart)."""
+        P = np.asarray(path, float)[start_idx:]
+        if len(P) == 0:
+            return False
+        pts = [P[:1]]
+        for a, b in zip(P[:-1], P[1:]):
+            n = max(1, int(math.hypot(*(b - a)) / (self.res * 0.5)))
+            pts.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
+        Q = np.concatenate(pts)
+        i = ((Q[:, 1] - self.y0) / self.res).astype(int)
+        j = ((Q[:, 0] - self.x0) / self.res).astype(int)
+        ok = (i >= 0) & (j >= 0) & (i < self.cost.shape[0]) & (j < self.cost.shape[1])
+        if near is not None:  # where the rover is now: it's there, so it fits (it may be inside the margin)
+            ok &= np.hypot(Q[:, 0] - near[0], Q[:, 1] - near[1]) > self.o.robot_radius + self.res
+        return bool(np.any(~np.isfinite(self.cost[i[ok], j[ok]])))
 
 
 class Follower:
@@ -463,6 +480,32 @@ class Follower:
         self.idx = 0
         self.spin = 0
 
+    def target(self, P, x, y):
+        """The point `lookahead` metres along the path from the rover's own place on it (its projection onto the
+        nearest segment, searched forward from the last one). Measured from the nearest corner instead, the point
+        stood still while the rover drove up to it (a straightened path has corners metres apart): steering grew
+        sharper the closer it got, and the rover weaved."""
+        if len(P) < 2:
+            return P[-1]
+        lo, hi = self.idx, min(len(P) - 1, self.idx + 40)
+        A, B = P[lo:hi], P[lo + 1:hi + 1]
+        d = B - A
+        L2 = np.maximum((d * d).sum(1), 1e-12)
+        u = np.clip(((x - A[:, 0]) * d[:, 0] + (y - A[:, 1]) * d[:, 1]) / L2, 0.0, 1.0)
+        Q = A + d * u[:, None]
+        k = int(np.argmin(np.hypot(Q[:, 0] - x, Q[:, 1] - y)))
+        self.idx = lo + k  # only ever forward along the path
+        q, left, i = Q[k], self.o.lookahead, self.idx
+        while i < len(P) - 1:
+            seg = P[i + 1] - q
+            n = math.hypot(seg[0], seg[1])
+            if left <= n:
+                return q + seg * (left / max(n, 1e-9))
+            left -= n
+            q = P[i + 1]
+            i += 1
+        return P[-1]
+
     def __call__(self, x, y, yaw, path, front):
         """(throttle, turn, distance to goal, why). front: free distance ahead of the rover (m) or None."""
         o = self.o
@@ -470,18 +513,7 @@ class Follower:
         dgoal = math.hypot(P[-1, 0] - x, P[-1, 1] - y)
         if dgoal < o.goal_tol:
             return 0.0, 0.0, dgoal, "arrived"
-        win = P[self.idx:self.idx + 40]
-        self.idx += int(np.argmin(np.hypot(win[:, 0] - x, win[:, 1] - y)))
-        # the point `lookahead` along the path from the closest one (densified so short paths work)
-        seg = np.diff(P[self.idx:], axis=0)
-        acc = np.concatenate([[0.0], np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))])
-        k = int(np.searchsorted(acc, o.lookahead))
-        if k >= len(acc):
-            tx, ty = P[-1]
-        else:
-            a, b = P[self.idx + k - 1], P[self.idx + k]
-            s = (o.lookahead - acc[k - 1]) / max(1e-6, acc[k] - acc[k - 1])
-            tx, ty = a + (b - a) * s
+        tx, ty = self.target(P, x, y)
         err = wrap(math.atan2(ty - y, tx - x) - yaw)
         if abs(err) > math.radians(50):  # far off to one side: turn on the spot first
             # with the goal nearly behind, left and right are about as far: keep the way it's already turning,
@@ -499,6 +531,8 @@ class Follower:
             elif front < o.slow_dist:
                 v *= 0.4 + 0.6 * (front - o.stop_dist) / (o.slow_dist - o.stop_dist)
         x_cmd = float(np.clip(-o.k_turn * err, -o.turn_speed, o.turn_speed))
+        if v > 0.0 and abs(err) < math.radians(o.straight_tol):
+            x_cmd = 0.0  # close enough: going straight
         if v == 0.0 and abs(x_cmd) < o.min_turn and abs(err) > math.radians(8):
             x_cmd = -math.copysign(o.min_turn, err)
         return v, x_cmd, dgoal, why
@@ -728,6 +762,12 @@ class NavCore:
         self.reloc_hits = []
         self.fix_from = 0           # keyframes from here on haven't been checked against the loaded map
         self.fixes = 0
+        self.pending = None         # (yaw, xyz) of drift fixes still to work in (see _apply_pending)
+        self.applied = (0.0, np.zeros(3))   # fixes worked in so far: each look + this = where the map puts it
+        self.fix_hist = collections.deque() # (t, yaw, xyz) of those, for the average over fix_window
+        self.fix_cand = None        # a fix that disagreed with the others: used only if the next one agrees
+        self.pend_t = None
+        self.last_fix = None        # (m, deg) of the last fix accepted
         self.fixed = False          # the map stays as it is: depth only shows obstacles that come and go on it
         self.fix_t = -1e9           # last time a look at the map's keyframes agreed with (and corrected) the pose
         self.relax_t = None
@@ -938,6 +978,7 @@ class NavCore:
                 self.relocate(pts, des, now)
             except Exception as e:  # cv2 can throw on odd input; the next frame tries again
                 self.log(f"Navigation: locating: {type(e).__name__}: {e}", "w")
+        self._apply_pending(t)
         R_wc, p_wc = self.slam.R_wc, self.slam.p_wc
         self.R_wb = R_wc @ self.R_cb
         self.p_wb = p_wc - self.R_wb @ self.cam_xyz
@@ -1080,6 +1121,29 @@ class NavCore:
             close = P[obst][lane & (Pb[:, 0] - self.o.rover_len / 2 < self.o.slow_dist)]
             self.grid.been.reshape(-1)[self.grid.flat(close[:, :2])] = False
 
+    def _better(self, path):
+        """Switch to the new path? Only if the rover has come off the current one (0.35 m), or the new one is
+        clearly shorter than what's left of it: a new plan every second that's a cell to one side would move
+        the point it steers at, and the rover would weave from one to the next."""
+        x, y = self.pose[:2]
+        P = np.asarray(self.path, float)[self.follow.idx:]
+        if len(P) < 2:
+            return True
+        A, B = P[:-1], P[1:]
+        d = B - A
+        L2 = np.maximum((d * d).sum(1), 1e-9)
+        u = np.clip(((x - A[:, 0]) * d[:, 0] + (y - A[:, 1]) * d[:, 1]) / L2, 0, 1)
+        near = A + d * u[:, None]
+        dist = np.hypot(near[:, 0] - x, near[:, 1] - y)
+        k = int(np.argmin(dist))
+        if dist[k] > 0.35:
+            return True
+        seg = np.hypot(d[:, 0], d[:, 1])
+        left = dist[k] + (1 - u[k]) * seg[k] + seg[k + 1:].sum()
+        Q = np.asarray(path, float)
+        new = float(np.hypot(*np.diff(Q, axis=0).T).sum()) if len(Q) > 1 else 0.0
+        return new < left - max(0.5, 0.1 * left)
+
     def decide(self, now):
         o = self.o
         if not self.located:
@@ -1106,19 +1170,23 @@ class NavCore:
                 self.log(f"Navigation: goal dropped, someone drove from the rover's {src} link", "w")
                 return (0.0, 0.0)
         need = self.path is None or now - self.plan_t > o.plan_period
-        if not need and self.planner.cost is not None and self.planner.blocked(self.path, self.follow.idx):
-            need = True
+        forced = self.path is None
+        if not need and self.planner.cost is not None and \
+                self.planner.blocked(self.path, self.follow.idx, self.pose[:2]):
+            need = forced = True
         if need:
             self.planner.update(self.grid)
+            if not forced and self.planner.blocked(self.path, self.follow.idx, self.pose[:2]):
+                forced = True
             path, why = self.planner.plan(self.pose[:2], self.goal)
             self.plan_t = now
             if path is None:
                 self.path = None
                 self.state, self.why = "blocked", why
                 return (0.0, 0.0)
-            if self.path is None or len(path) != len(self.path):
+            if forced or not o.path_keep or self._better(path):
                 self.follow.reset()
-            self.path = path
+                self.path = path
         if self.board.get("arm") is False:
             self.state, self.why = "waiting", "arm the rover to go"
             return (0.0, 0.0)
@@ -1158,6 +1226,8 @@ class NavCore:
     def _placed(self, why):
         self.located = True
         self.fix_from = len(self.slam.kfs)
+        self.pending = self.fix_cand = None
+        self.fix_hist.clear()
         self.fix_t = self.now_t
         self.reloc_hits = []
         self.trail = []
@@ -1204,13 +1274,7 @@ class NavCore:
             dth = self._yaw_of(R_v)
             c = s.p_wc.copy()
             if dth is not None and abs(dth) <= math.radians(10) and np.linalg.norm(p_v - c) <= 0.6:
-                g = 0.5  # half way each time: one bad match can't throw it far
-                R = rot_z(g * dth)
-                self._move(R, c + g * (p_v - c) - R @ c, first_kf)
-                self.fix_from = len(s.kfs)
-                self.fixes += 1
-                self.fix_t = now
-                self.lost_hits = []
+                self._accept_fix(dth, p_v - c, now)
                 return
         if not self.fixed or now - self.fix_t < 3.0 or now - self.relost_t < 1.0:
             return
@@ -1233,6 +1297,8 @@ class NavCore:
         if agree or n >= 120:
             jump = float(np.linalg.norm(p_v[:2] - s.p_wc[:2]))
             self._move(R_M, t, first_kf)
+            self.pending = self.fix_cand = None
+            self.fix_hist.clear()
             self.fix_from = len(s.kfs)
             self.fixes += 1
             self.fix_t = now
@@ -1242,6 +1308,73 @@ class NavCore:
             self.log(f"Navigation: back on the map: moved {jump:.2f} m, turned {math.degrees(th):.0f}°")
 
     relost_t = -1e9
+
+    def _accept_fix(self, dth, dp, now):
+        """A drift check found the camera dth (yaw) and dp (m, map frame) away from where the map says it is. It's
+        not applied at once (the pose would jump and the rover swerve after it) but worked in by _apply_pending.
+        Each look, plus what has been worked in so far, says where the map puts the rover; the correction aims at
+        the average of the looks over the last fix_window seconds. A look far from what's pending (3°, 15 cm) is
+        used only if the next agrees. Where the map disagrees with itself (a place mapped twice, a little
+        apart), looks alternate between two answers: following each made the rover zigzag, the average doesn't."""
+        dp = np.asarray(dp, float)
+        ref = self.pending if self.pending is not None else (0.0, np.zeros(3))
+
+        def far(a, b):
+            return abs(wrap(a[0] - b[0])) > math.radians(3) or np.linalg.norm(a[1][:2] - b[1][:2]) > 0.15
+
+        new = (float(dth), dp)
+        if far(new, ref):
+            if self.fix_cand is None or far(new, self.fix_cand):
+                self.fix_cand = new
+                return False
+            ref = self.fix_cand  # two in a row agree: that's where it is
+        self.fix_cand = None
+        ay, ap = self.applied
+        self.fix_hist.append((now, ay + new[0], ap + new[1]))
+        while self.fix_hist and now - self.fix_hist[0][0] > self.o.fix_window:
+            self.fix_hist.popleft()
+        T = np.array([h[0] - now for h in self.fix_hist])
+        Y = np.array([[h[1], *h[2]] for h in self.fix_hist])
+        fit = Y.mean(axis=0)
+        if len(T) >= 4 and T[-1] - T[0] > 1.0:
+            # Drift grows steadily: the looks lie on a straight line, and reading it at now follows the drift
+            # without the average's lag. Looks that jump about it (the map disagreeing with itself) get the
+            # average instead, or the rover would chase every jump.
+            A = np.c_[np.ones(len(T)), T]
+            coef = np.linalg.lstsq(A, Y, rcond=None)[0]
+            res = Y - A @ coef
+            if math.degrees(np.sqrt((res[:, 0] ** 2).mean())) < 1.0 and \
+                    np.sqrt((res[:, 1:3] ** 2).sum(1).mean()) < 0.04:
+                fit = coef[0]
+        ty, tp = float(fit[0]), fit[1:]
+        self.pending = (ty - ay, tp - ap)
+        self.last_fix = (float(np.linalg.norm(dp[:2])), math.degrees(abs(dth)))
+        self.fixes += 1
+        self.fix_t = now
+        self.lost_hits = []
+        return True
+
+    def _apply_pending(self, t):
+        """Work in the pending drift fix, at most fix_rate_yaw / fix_rate_pos, turning about the camera."""
+        last, self.pend_t = self.pend_t, t
+        s = self.slam
+        if self.pending is None or s.R_wc is None or last is None:
+            return
+        dt = min(0.5, max(0.0, t - last))
+        dth, dp = self.pending
+        a = float(np.clip(dth, -math.radians(self.o.fix_rate_yaw) * dt, math.radians(self.o.fix_rate_yaw) * dt))
+        n = float(np.linalg.norm(dp))
+        step = dp if n <= self.o.fix_rate_pos * dt else dp * (self.o.fix_rate_pos * dt / n)
+        R = rot_z(a)
+        c = s.p_wc.copy()
+        self._move(R, c + step - R @ c, max(0, min(self.fix_from, len(s.kfs) - s.LOCAL_KFS)))
+        self.applied = (self.applied[0] + a, self.applied[1] + step)
+        dth, dp = dth - a, dp - step
+        if abs(dth) < 1e-4 and np.linalg.norm(dp) < 1e-4:
+            self.pending = None
+            self.fix_from = len(s.kfs)
+        else:
+            self.pending = (dth, dp)
 
     def _keyframes(self, new=True):
         """The loaded map's keyframes plus (new) this session's that add something: lists R, p, X, D and offsets."""
@@ -1375,6 +1508,11 @@ class NavCore:
         s["trail"] = [[round(x, 2), round(y, 2)] for x, y in self.trail[-400:]]
         s["cmd"] = list(self.cmd)
         s["age"] = round(self.age * 1000)
+        if self.last_fix is not None:
+            pend = (0.0, 0.0) if self.pending is None else \
+                (float(np.linalg.norm(self.pending[1][:2])), math.degrees(abs(self.pending[0])))
+            s["corr"] = [round(self.last_fix[0] * 100, 1), round(self.last_fix[1], 1),
+                         round(pend[0] * 100, 1), round(pend[1], 1)]   # last fix cm, deg; still to work in cm, deg
         s["compass"] = {"st": self.comp_state, "cal": self.mag_cal,
                         "err": None if self.comp_err is None else round(math.degrees(self.comp_err), 1)}
         if self.lat is not None:

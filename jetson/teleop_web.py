@@ -1004,6 +1004,8 @@ class Drive:
         if s.get("cmd"):
             w("nav/cmd", rr.Scalars(s["cmd"]), now)                    # throttle, turn (x > 0 turns right)
         w("nav/tracking", rr.Scalars([float(s.get("inl") or 0), float(s.get("ms") or 0)]), now)
+        if s.get("corr"):  # last drift fix (cm, deg) and what's still being worked in (cm, deg)
+            w("nav/corr", rr.Scalars([float(v) for v in s["corr"]]), now)
         if s.get("goal"):
             w("nav/goal", rr.Scalars(s["goal"]), now)
         status = {k: v for k, v in s.items() if k != "trail"}
