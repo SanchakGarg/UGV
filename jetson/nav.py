@@ -1,32 +1,29 @@
-"""Go to a point: visual SLAM for where the rover is, a map of what's in the way, a path around it.
+"""Go to a point: drive along the line to it, and round whatever the camera sees in the way. No map is kept.
 
 Live, teleop_web.py runs this in its own process while navigation is on (the Nav button on the Jetson's page or the
 rover's own page, or `{"t":"nav","v":"start"}` from the board). On a recording it replays the drive and plans a way
 back, so you can see what the rover would do:
 
-    python nav.py ~/Downloads/teleop_20261209_205214.rrd                # map, then plan back to the start
-    python nav.py FILE.rrd --goal 12 -3                                  # ...or to this point (m, map frame)
+    python nav.py ~/Downloads/teleop_20261209_205214.rrd                # replay, then plan back to the start
+    python nav.py FILE.rrd --goal 12 -3                                  # ...or to this point (m)
     python nav.py FILE.rrd --no-viewer                                   # just write FILE_nav.png
 
 How it works, once per camera frame (about 10 a second on the Jetson):
-  1. Where am I: vslam.py's tracker (ORB features + the OAK's depth + its IMU) gives the camera's pose. The map frame
-     is where navigation started: x straight ahead, y to the left, z up, metres.
-  2. What's in the way: each depth frame becomes a ring of points around the rover. Points at floor height are
-     floor; points from just above the floor up to the rover's height are obstacles; higher ones (table tops,
-     the ceiling) are ignored. The rays from the camera to them mark the space in between as free. All of it goes
-     into an occupancy grid (5 cm cells) that remembers what was seen, and forgets what moved away.
-  3. Which way: the grid is grown by the rover's radius (anything closer to a wall than that is off limits) and A*
-     finds the cheapest path to the goal. Cells near obstacles cost more, so the path keeps to the middle of a
-     corridor; unseen cells cost more again but are allowed, so it can head into places it hasn't mapped yet.
-     It replans every second, and straight away when the path is blocked.
+  1. Where am I: vslam.py's tracker (ORB features + the OAK's depth + its IMU, and the BNO055 compass against
+     heading drift) gives the camera's pose. Positions are measured from where navigation started: x straight
+     ahead, y to the left, z up, metres. That's all it keeps of the past: where it is, not what it saw.
+  2. What's in the way: each depth frame becomes points around the rover. Points at floor height are floor; points
+     from just above the floor up to the rover's height are obstacles; higher ones (table tops, the ceiling) are
+     ignored. They go into a small grid (5 cm cells, 16 m across) that moves with the rover, and everything in it
+     fades back to "unknown" within a few seconds (`forget`). So it only knows what the camera sees now and saw a
+     moment ago (enough to remember a box it's turning away from), and nothing piles up into a map.
+  3. Which way: a straight line to the goal, if that keeps clear of everything it sees. If not, A* finds a way
+     round: obstacles grown by the rover's radius are off limits, cells near them cost more, and places it can't
+     see count as open (it will look when it gets there). It checks again every second, and at once when something
+     comes within a metre in front; when the way is clear again it goes back to the straight line.
   4. Drive: pure pursuit. Aim at a point 0.5 m along the path; turn on the spot if it's far off to one side. The
-     latest depth frame is also checked directly: anything in front of the rover closer than --stop-dist stops it,
-     whatever the map says.
+     latest depth frame is also checked directly: anything in front of the rover closer than stop_dist stops it.
 It stops (and says why) when tracking is lost, the board is disarmed or e-stopped, or a person drives.
-
-Saved maps (~/ugv_maps/NAME.npz, from the Navigate panel or --save-map) hold the grid and the tracker's keyframes.
-Loaded, the rover first finds itself on the map by matching what the camera sees against those keyframes (Anchors),
-then keeps checking against them to take out drift.
 """
 import argparse
 import collections
@@ -65,16 +62,19 @@ OPTIONS = dict(
     straight_tol=2.0,    # degrees: heading errors smaller than this aren't steered at while driving (noise, and the
                          # skid-steer scrub, would make every tiny correction a wiggle)
     path_keep=True,      # keep following the current path unless a new one is clearly better (or this one is blocked)
-    fix_rate_yaw=8.0,    # deg/s: a drift fix from the map is worked in at most this fast...
-    fix_rate_pos=0.30,   # m/s: ...and this, so the pose glides instead of jumping (which made the rover weave)
-    fix_window=4.0,      # s: drift fixes are averaged over this long (where the map disagrees with itself, looks
-                         # alternate between two answers: the average is in between, and the rover drives straight)
     goal_tol=0.25,       # arrived when this close
     stop_dist=0.40,      # stop if something is this close in front (from the front of the rover)
     slow_dist=1.0,       # slow down from here
-    unknown_cost=5.0,    # extra cost of a cell nobody has seen (while mapping; on a fixed map they're off limits)
-    explore=True,        # may plan through cells nobody has seen (False: only over floor it has seen)
-    map_hz=5.0,          # depth frames added to the map per second
+    forget=10.0,         # s: what the camera saw fades toward "unknown" by 1/e in this long. Only matters out of
+                         # view: what's in view is cleared at once when it moves. An obstacle seen clearly is planned
+                         # round for ~1.7x this after it left the picture (a wall beside the rover, a box it has
+                         # turned away from); much shorter and it turns back into what it has just gone round
+    window=16.0,         # m: the grid of what it has seen lately, a square around the rover
+    straight_clear=0.15, # the straight line to the goal is taken if it passes this much more than robot_radius from
+                         # everything it has seen
+    unknown_cost=0.5,    # extra cost of a cell it hasn't seen (open floor costs 1): a little, so a way round prefers
+                         # floor it can see, but it still heads into what it can't see when that's the way
+    map_hz=5.0,          # depth frames added to the grid per second
     plan_period=1.0,
     lost_stop=0.5,       # s of IMU-only tracking before stopping
     focal_scale=V.FOCAL_SCALE,  # the colour camera's focal length over what its calibration says (vslam.py)
@@ -84,7 +84,6 @@ OPTIONS = dict(
     compass_cal=3,       # BNO055 magnetometer calibration (0-3) needed to use it
     compass_tau=10.0,    # s: how slowly (the camera is right over seconds; the compass over minutes)
     compass_gate=30.0,   # degrees: a bigger disagreement is a magnetic disturbance (steel, motors), not drift
-    live_keep=15.0,      # fixed map: s for what depth shows differently from the map (new obstacles) to fade by 1/e
 )
 HIT, MISS, L_MIN, L_MAX = 0.85, -0.4, -2.0, 3.5
 OCC, FREE = 0.6, -0.4
@@ -105,86 +104,67 @@ def wrap(a):
 
 
 class Grid:
-    """2D occupancy in the map's x-y plane, as log-odds per cell (row = y, column = x). Grows as needed."""
-    GROW = 6.0
+    """What the camera has seen lately, as log-odds per cell (row = y, column = x) in a square window that moves
+    with the rover. Every cell fades back to "unknown" (0) as time goes by, and what falls off the window's edge is
+    dropped: nothing is kept for long, and nothing is saved."""
 
-    def __init__(self, res):
+    def __init__(self, res, size=16.0):
         self.res = res
-        self.L = np.zeros((0, 0), np.float32)
-        self.been = np.zeros((0, 0), bool)  # cells the rover itself has stood on: passable, whatever was seen there
-        self.x0 = self.y0 = None   # map position of cell [0, 0]'s corner
+        n = int(round(size / res))
+        self.L = np.zeros((n, n), np.float32)
+        self.x0 = self.y0 = None   # position of cell [0, 0]'s corner
         self.version = 0
-        self.base = None           # a fixed map: L as it was fixed; what depth shows differently fades back to it
+        self.t = None              # camera time of the last fade
 
-    def ensure(self, xmin, xmax, ymin, ymax):
-        r = self.res
+    def follow(self, x, y):
+        """Keep the rover in the middle half of the window, moving the window (by whole cells) when it leaves it."""
+        r, n = self.res, self.L.shape[0]
+        half = n * r / 2
+        nx0, ny0 = math.floor((x - half) / r) * r, math.floor((y - half) / r) * r
         if self.x0 is None:
-            g = self.GROW
-            self.x0, self.y0 = math.floor((xmin - g) / r) * r, math.floor((ymin - g) / r) * r
-            w, h = int(math.ceil((xmax - xmin + 2 * g) / r)), int(math.ceil((ymax - ymin + 2 * g) / r))
-            self.L = np.zeros((h, w), np.float32)
-            self.been = np.zeros((h, w), bool)
+            self.x0, self.y0 = nx0, ny0
             return
-        h, w = self.L.shape
-        x1, y1 = self.x0 + w * r, self.y0 + h * r
-        if xmin >= self.x0 and ymin >= self.y0 and xmax < x1 and ymax < y1:
+        if abs(x - (self.x0 + half)) < half / 2 and abs(y - (self.y0 + half)) < half / 2:
             return
-        g = self.GROW
-        nx0 = self.x0 if xmin >= self.x0 else math.floor((xmin - g) / r) * r
-        ny0 = self.y0 if ymin >= self.y0 else math.floor((ymin - g) / r) * r
-        nx1 = x1 if xmax < x1 else xmax + g
-        ny1 = y1 if ymax < y1 else ymax + g
-        nw, nh = int(round((nx1 - nx0) / r)), int(round((ny1 - ny0) / r))
-        L = np.zeros((nh, nw), np.float32)
-        oi, oj = int(round((self.y0 - ny0) / r)), int(round((self.x0 - nx0) / r))
-        L[oi:oi + h, oj:oj + w] = self.L
-        been = np.zeros((nh, nw), bool)
-        been[oi:oi + h, oj:oj + w] = self.been
-        if self.base is not None:
-            base = np.zeros((nh, nw), np.float32)
-            base[oi:oi + h, oj:oj + w] = self.base
-            self.base = base
-        self.L, self.been, self.x0, self.y0 = L, been, nx0, ny0
+        di, dj = int(round((ny0 - self.y0) / r)), int(round((nx0 - self.x0) / r))
+        L = np.zeros_like(self.L)
+        si, sj = slice(max(0, di), min(n, n + di)), slice(max(0, dj), min(n, n + dj))
+        ti, tj = slice(max(0, -di), min(n, n - di)), slice(max(0, -dj), min(n, n - dj))
+        L[ti, tj] = self.L[si, sj]
+        self.L, self.x0, self.y0 = L, nx0, ny0
+        self.version += 1
 
-    def relax(self, k):
-        """A fixed map: move every cell a fraction 1 - k back to the map as it was fixed. A new obstacle stays while
-        depth keeps seeing it and fades once it's gone; a wall the map has is never lost for good."""
-        if self.base is not None and self.L.size:
-            self.L += (self.base - self.L) * np.float32(1.0 - k)
-            self.version += 1
+    def fade(self, t, tau):
+        """Everything moves toward unknown: by 1/e every tau seconds of camera time (tau 0: forget at once)."""
+        last, self.t = self.t, t
+        if last is None or t <= last:
+            return
+        self.L *= np.float32(0.0 if tau <= 0 else math.exp(-(t - last) / tau))
+        self.version += 1
+
+    def inside(self, xy):
+        n = self.L.shape[0] * self.res
+        return (xy[:, 0] >= self.x0) & (xy[:, 0] < self.x0 + n) & (xy[:, 1] >= self.y0) & (xy[:, 1] < self.y0 + n)
 
     def visit(self, x, y, radius):
-        """The rover stood here: its footprint is floor (anything "seen" there was a depth error or has moved)."""
-        self.ensure(x - 1, x + 1, y - 1, y + 1)
+        """The rover is here: its footprint is floor (anything "seen" there was a depth error or has moved)."""
         r = self.res
         n = int(math.ceil(radius / r))
         ci, cj = int((y - self.y0) / r), int((x - self.x0) / r)
         ii, jj = np.mgrid[ci - n:ci + n + 1, cj - n:cj + n + 1]
-        m = ((ii - ci) ** 2 + (jj - cj) ** 2) * r * r <= radius * radius
+        H, W = self.L.shape
+        m = (((ii - ci) ** 2 + (jj - cj) ** 2) * r * r <= radius * radius) & (ii >= 0) & (ii < H) & (jj >= 0) & (jj < W)
         ii, jj = ii[m], jj[m]
-        self.been[ii, jj] = True
         self.L[ii, jj] = np.minimum(self.L[ii, jj], FREE - 0.5)
 
-    def unbeen(self, xy, radius):
-        """Something is really there, seen just now: around these points (and `radius`, the rover's margin), where
-        the rover once drove no longer counts as passable."""
-        if not len(xy) or self.x0 is None:
-            return
-        r = self.res
-        n = int(math.ceil(radius / r))
-        j = np.floor((xy[:, 0] - self.x0) / r).astype(int)
-        i = np.floor((xy[:, 1] - self.y0) / r).astype(int)
-        H, W = self.been.shape
-        i0, i1 = max(0, i.min() - n), min(H, i.max() + n + 1)
-        j0, j1 = max(0, j.min() - n), min(W, j.max() + n + 1)
-        if i0 >= i1 or j0 >= j1:
-            return
-        import cv2
-        m = np.zeros((i1 - i0, j1 - j0), np.uint8)
-        ok = (i >= i0) & (i < i1) & (j >= j0) & (j < j1)
-        m[i[ok] - i0, j[ok] - j0] = 1
-        disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))
-        self.been[i0:i1, j0:j1] &= ~cv2.dilate(m, disk).astype(bool)
+    def mark(self, xy):
+        """Obstacles known to be there though the camera can't see them now (too close, or beside the rover):
+        kept occupied, however long since they were seen."""
+        xy = xy[self.inside(xy)] if len(xy) else xy
+        if len(xy):
+            Lf = self.L.reshape(-1)
+            k = np.unique(self.flat(xy))
+            Lf[k] = np.maximum(Lf[k], OCC + 0.4)
 
     def flat(self, xy):
         j = np.floor((xy[:, 0] - self.x0) / self.res).astype(np.int64)
@@ -195,9 +175,9 @@ class Grid:
         """Free along each ray from the camera to its end; occupied at each hit. Within `blind` m of the camera it
         can't see (too close for the stereo, and the floor is below the picture): there a ray only clears cells
         not already known to hold something, so a foot or a corner it drove up to isn't erased the moment it's
-        too close to see."""
-        pts = np.vstack([ends, hits, cam_xy[None]]) if len(hits) else np.vstack([ends, cam_xy[None]])
-        self.ensure(pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max())
+        too close to see. Only what's inside the window counts (the camera is in its middle half, and sees 4 m)."""
+        ends = ends[self.inside(ends)] if len(ends) else ends
+        hits = hits[self.inside(hits)] if len(hits) else hits
         free = np.zeros(0, np.int64)
         if len(ends):
             d = ends - cam_xy
@@ -310,11 +290,14 @@ def scan(P_w, cols, p_cam, floor_z, o, ncols):
 
 
 class Planner:
-    """A* over the occupancy grid, at plan_res, with the rover's radius kept clear of obstacles."""
+    """The way to the goal over what the camera has seen lately, at plan_res: the straight line when it's clear,
+    else A* round what's in the way, with the rover's radius kept clear of obstacles."""
 
     def __init__(self, o):
         self.o = o
         self.cost = None
+        self.margin = None         # off-limits cells near obstacles, as the grid had them (for the picture)
+        self.goal_moved = False    # the last plan ends short of the goal, which is in (or next to) an obstacle
         self.x0 = self.y0 = 0.0
         self.res = o.plan_res
 
@@ -328,34 +311,17 @@ class Planner:
         occ = (L > OCC).any(axis=(1, 3))
         free = (L < FREE).any(axis=(1, 3)) & ~occ
         dist = cv2.distanceTransform((~occ).astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
-        cost = 1.0 + 6.0 * np.exp(-np.maximum(0.0, dist - o.robot_radius) / 0.25)
-        unknown = ~free & ~occ
-        # on a fixed map, unseen places are off limits: a gap in a wall drawn with holes isn't a way out of the
-        # corridor and back in
-        cost[unknown] += o.unknown_cost if o.explore and grid.base is None else np.inf
+        # a little dearer near obstacles, so a way round keeps some room; not so much that the middle of a corridor
+        # costs more than a long way round through places it hasn't seen
+        cost = 1.0 + 2.0 * np.exp(-np.maximum(0.0, dist - o.robot_radius) / 0.25)
+        cost[~free & ~occ] += o.unknown_cost
         cost[dist < o.robot_radius] = np.inf
-        # Where the rover has driven, it fits: passable even inside the margin (a tight spot), and even where the
-        # map now shows an obstacle (usually the map drifting over a second pass; a real one is caught by the
-        # depth check in front), but dearer then, so clean floor is preferred.
-        been = grid.been[:H * f, :W * f].reshape(H, f, W, f).any(axis=(1, 3))
-        cost[been] = np.where(occ[been], 8.0, np.minimum(cost[been], 4.0))
-        if grid.base is not None and grid.base.shape == grid.L.shape:
-            # A fixed map: what isn't on it was seen just now (a person, a box) and isn't map drift, so it keeps
-            # its whole margin, whatever the rover once drove over.
-            B = grid.base[:H * f, :W * f].reshape(H, f, W, f)
-            new = occ & ~(B > OCC).any(axis=(1, 3))
-            if new.any():
-                dn = cv2.distanceTransform((~new).astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
-                cost[dn < o.robot_radius] = np.inf
-        # unknown cells far from anything seen are only used near the line to the goal (see plan): searching all
-        # of the unmapped world is slow and pointless
-        seen_d = cv2.distanceTransform(unknown.astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
-        self.remote = seen_d > 1.5
         self.cost, self.dist, self.res = cost, dist, o.plan_res
         self.x0, self.y0 = grid.x0, grid.y0
+        self.margin = (dist < o.robot_radius, grid.x0, grid.y0)
 
     def cell(self, x, y):
-        return int((y - self.y0) / self.res), int((x - self.x0) / self.res)
+        return int(math.floor((y - self.y0) / self.res)), int(math.floor((x - self.x0) / self.res))
 
     def xy(self, i, j):
         return self.x0 + (j + 0.5) * self.res, self.y0 + (i + 0.5) * self.res
@@ -376,44 +342,52 @@ class Planner:
         k = int(np.argmin((ii + i0 - i) ** 2 + (jj + j0 - j) ** 2))
         return int(ii[k] + i0), int(jj[k] + j0)
 
-    def plan(self, start, goal, max_expand=400000):
+    def straight(self, a, b):
+        """True if the straight line from the rover (a) to b keeps clear of what it has seen (robot_radius +
+        straight_clear from all of it), not counting the cells around the rover itself (it's there, so it fits)."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = max(2, int(math.hypot(*(b - a)) / (self.res * 0.5)))
+        Q = a + (b - a) * np.linspace(0.0, 1.0, n + 1)[:, None]
+        i = np.floor((Q[:, 1] - self.y0) / self.res).astype(int)
+        j = np.floor((Q[:, 0] - self.x0) / self.res).astype(int)
+        ok = (i >= 0) & (j >= 0) & (i < self.cost.shape[0]) & (j < self.cost.shape[1])
+        d = np.full(len(Q), 99.0)  # off the grid: nothing seen there
+        d[ok] = self.dist[i[ok], j[ok]]
+        mine = np.hypot(Q[:, 0] - a[0], Q[:, 1] - a[1]) <= self.o.robot_radius + self.res
+        return bool(np.all(d[~mine] >= self.o.robot_radius + self.o.straight_clear))
+
+    def plan(self, start, goal, max_expand=150000):
         """List of (x, y) from start to goal, or (None, why)."""
         if self.cost is None:
-            return None, "no map yet"
+            return None, "nothing seen yet"
         si, sj = self.cell(*start)
         gi, gj = self.cell(*goal)
         H, W = self.cost.shape
         if not self.inside(si, sj):
-            return None, "the rover is off the map"
-        # the goal may be outside what's been seen: grow the cost map (unknown) to hold it
+            return None, "the rover is outside what it has seen"
+        # the goal may be beyond what the camera has seen: grow the cost map (open) to hold it
         if not self.inside(gi, gj):
             pad = 10
             top, left = max(0, -gi + pad), max(0, -gj + pad)
             bottom, right = max(0, gi - H + 1 + pad), max(0, gj - W + 1 + pad)
             self.cost = np.pad(self.cost, ((top, bottom), (left, right)), constant_values=1.0 + self.o.unknown_cost)
             self.dist = np.pad(self.dist, ((top, bottom), (left, right)), constant_values=99.0)
-            self.remote = np.pad(self.remote, ((top, bottom), (left, right)), constant_values=True)
             self.x0 -= left * self.res
             self.y0 -= top * self.res
             si, sj, gi, gj = si + top, sj + left, gi + top, gj + left
             H, W = self.cost.shape
+        goal_ok = bool(np.isfinite(self.cost[gi, gj]))
+        self.goal_moved = not goal_ok  # inside (or right next to) an obstacle: it goes as close as it can
+        if goal_ok and self.straight(start, goal):
+            self.expanded = 0
+            return [tuple(start), tuple(goal)], ""
         s = (si, sj) if np.isfinite(self.cost[si, sj]) else self._free_near(si, sj, 0.6)
-        g = (gi, gj) if np.isfinite(self.cost[gi, gj]) else self._free_near(gi, gj, 0.5)
+        g = (gi, gj) if goal_ok else self._free_near(gi, gj, 0.5)
         if s is None:
             return None, "the rover is boxed in"
         if g is None:
-            if self.dist[gi, gj] >= self.o.robot_radius:
-                return None, "the goal is somewhere it hasn't seen floor (on a fixed map it only drives where it has)"
             return None, "the goal is inside an obstacle"
-        # remote unknown: only in a band along the straight line to the goal, and around the goal
-        ii, jj = np.mgrid[0:H, 0:W]
-        (ai, aj), (bi, bj) = s, g
-        di_, dj_ = bi - ai, bj - aj
-        L2 = max(1e-9, di_ * di_ + dj_ * dj_)
-        u = np.clip(((ii - ai) * di_ + (jj - aj) * dj_) / L2, 0.0, 1.0)
-        band = np.hypot(ii - (ai + u * di_), jj - (aj + u * dj_)) * self.res < 2.0
-        cost = self.cost.copy()
-        cost[self.remote & ~band] = np.inf
+        cost = self.cost
         c = cost.ravel().tolist()
         INF = math.inf
         gs = [INF] * (H * W)
@@ -456,7 +430,7 @@ class Planner:
                     parent[v] = u
                     heapq.heappush(heap, (ng + wh * math.hypot(gi_ - vi, gj_ - vj), ng, v))
         if not found:
-            return None, "no way through" if n <= max_expand else "gave up searching (too far?)"
+            return None, "no way round what it sees" if n <= max_expand else "gave up searching (too far?)"
         self.expanded = n
         cells = [G]
         while cells[-1] != S:
@@ -667,133 +641,6 @@ def rot_z(a):
     return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
 
 
-MAP_VERSION = 1
-
-
-class Anchors:
-    """A saved map's keyframes: 3D points (map frame) with their ORB descriptors, and the camera pose each was seen
-    from. Matching the camera's view against them says where the camera is on the saved map."""
-
-    MIN_INLIERS = 25
-
-    def __init__(self, R, p, X, D, off):
-        import cv2
-        self.cv2 = cv2
-        self.R = np.asarray(R, np.float64)          # (k, 3, 3) camera -> map
-        self.p = np.asarray(p, np.float64)          # (k, 3)
-        self.X = np.asarray(X, np.float64)          # (N, 3) all keyframes' points, map frame
-        self.D = np.ascontiguousarray(D, np.uint8)  # (N, 32)
-        self.off = np.asarray(off, np.int64)        # keyframe i's points: off[i]:off[i + 1]
-        self.kf = np.repeat(np.arange(len(self.p)), np.diff(self.off))
-        self.fwd = self.R[:, :, 2]                  # each camera's view direction
-        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING)
-        self.flann = None
-        self.rng = np.random.default_rng(1)
-
-    def __len__(self):
-        return len(self.p)
-
-    def _index(self):
-        if self.flann is None:  # locality-sensitive hashing: finds similar descriptors without trying all of them
-            cv2 = self.cv2
-            self.flann = cv2.FlannBasedMatcher(dict(algorithm=6, table_number=8, key_size=14, multi_probe_level=1),
-                                               dict(checks=64))
-            self.flann.add([self.D])
-            self.flann.train()
-        return self.flann
-
-    def _near(self, c, radius=1.2, n=4):
-        """Keyframes seen from near keyframe c, looking the same way (c first)."""
-        d = np.linalg.norm(self.p - self.p[c], axis=1)
-        ok = np.flatnonzero((d < radius) & (self.fwd @ self.fwd[c] > 0.7))
-        return ok[np.argsort(d[ok])][:n]
-
-    def _pnp(self, pts, des, kfs, K, gate=None):
-        """Camera pose (R_wc, p_wc, inliers) from matching this frame against keyframes kfs; gate: (R_wc, p_wc, px)
-        keeps only matches that land within px of where that pose would put them."""
-        cv2 = self.cv2
-        idx = np.concatenate([np.arange(self.off[k], self.off[k + 1]) for k in kfs])
-        if len(idx) < 8 or len(des) < 8:
-            return None
-        q, tr = [], []
-        for m in self.bf.knnMatch(des, self.D[idx], k=2):
-            if len(m) == 2 and m[0].distance < 0.8 * m[1].distance and m[0].distance < 64:
-                q.append(m[0].queryIdx)
-                tr.append(idx[m[0].trainIdx])
-        q, tr = np.array(q, int), np.array(tr, int)
-        if gate is not None and len(q):
-            R_g, p_g, px = gate
-            Y = (self.X[tr] - p_g) @ R_g
-            ok = Y[:, 2] > 0.1
-            proj = np.full((len(q), 2), np.inf)
-            proj[ok] = (Y[ok] @ K.T)[:, :2] / Y[ok, 2:3]
-            keep = np.linalg.norm(proj - pts[q], axis=1) < px
-            q, tr = q[keep], tr[keep]
-        if len(q) < self.MIN_INLIERS:
-            return None
-        obj, img = self.X[tr], pts[q].astype(np.float64)
-        ok, rvec, tvec, inl = cv2.solvePnPRansac(obj, img, K, None, iterationsCount=300, reprojectionError=3.0,
-                                                 confidence=0.999, flags=cv2.SOLVEPNP_SQPNP)
-        if not ok or inl is None or len(inl) < self.MIN_INLIERS or len(inl) < 0.25 * len(q):
-            return None
-        inl = inl.ravel()
-        rvec, tvec = cv2.solvePnPRefineLM(obj[inl], img[inl], K, None, rvec, tvec)
-        R = V.rodrigues(rvec).T
-        return R, -R @ tvec.ravel(), len(inl)
-
-    def locate(self, pts, des, K):
-        """Where is the camera, with no idea to start from: the keyframes sharing most descriptors with this view
-        are the candidates, checked with a pose from their 3D points. (R_wc, p_wc, inliers) or None."""
-        if len(des) < 30:
-            return None
-        votes = np.zeros(len(self.p))
-        for m in self._index().knnMatch(des, k=2):
-            if len(m) == 2 and m[0].distance < 0.8 * m[1].distance and m[0].distance < 64:
-                votes[self.kf[m[0].trainIdx]] += 1
-            elif len(m) == 1 and m[0].distance < 40:
-                votes[self.kf[m[0].trainIdx]] += 1
-        best = None
-        for c in np.argsort(-votes)[:3]:
-            if votes[c] < 10:
-                break
-            r = self._pnp(pts, des, self._near(c), K)
-            if r is not None and (best is None or r[2] > best[2]):
-                best = r
-        return best
-
-    def check(self, pts, des, K, R_wc, p_wc):
-        """The camera's pose against the keyframes near where it's thought to be (a drift check)."""
-        d = np.linalg.norm(self.p - p_wc, axis=1)
-        ok = np.flatnonzero((d < 3.0) & (self.fwd @ R_wc[:, 2] > 0.5))
-        if not len(ok):
-            return None
-        return self._pnp(pts, des, ok[np.argsort(d[ok])][:4], K, gate=(R_wc, p_wc, 50.0))
-
-
-def pick_keyframes(kfs, keep=(), dist=0.3, angle=15.0, max_pts=600):
-    """Keyframes worth saving: kfs (vslam Keyframes, map frame) minus those close to one already kept (keep: (R, p)
-    of the saved map's own). Returns lists of R, p, X, D."""
-    kept_p = [p for _, p in keep]
-    kept_f = [R[:, 2] for R, _ in keep]
-    out = ([], [], [], [])
-    cos_a = math.cos(math.radians(angle))
-    for k in kfs:
-        if len(k.Xw) < 30:
-            continue
-        f = k.R_wc[:, 2]
-        if kept_p:
-            P, F = np.asarray(kept_p), np.asarray(kept_f)
-            if np.any((np.linalg.norm(P - k.p_wc, axis=1) < dist) & (F @ f > cos_a)):
-                continue
-        kept_p.append(k.p_wc)
-        kept_f.append(f)
-        n = len(k.Xw)
-        sel = slice(None) if n <= max_pts else np.linspace(0, n - 1, max_pts).astype(int)
-        for lst, v in zip(out, (k.R_wc, k.p_wc, k.Xw[sel], k.des[sel])):
-            lst.append(v)
-    return out
-
-
 class NavCore:
     """Everything navigation does, one camera frame at a time. No threads, no I/O: the worker process and the
     replay feed it."""
@@ -811,45 +658,25 @@ class NavCore:
         self.slam = V.Slam(self.K, self.imu, self.depth, V.slam_options(sync=0.05), feat_w=o.feat_w)
         self.slam.defer_kf = True  # track each frame as soon as it's in; only a new keyframe waits for its depth
         self.feat = V.Features(o.feat_w)
-        self.grid = Grid(o.res)
+        self.grid = Grid(o.res, o.window)
         self.floor = Floor(o.cam_height)
         self.planner = Planner(o)
         self.follow = Follower(o)
         self.state, self.why = "starting", "waiting for the camera"
-        self.pose = None            # rover (x, y, yaw) in the map
+        self.pose = None            # rover (x, y, yaw), from where navigation started
         self.p_wb = self.R_wb = None
         self.home = None
-        self.home_pose = None       # (x, y, yaw, camera z) where it started: "I'm at the start" puts it back there
-        self.anchors = None         # a loaded map's keyframes
-        self.located = True         # False: a map is loaded but where the rover is on it isn't known yet
-        self.map_name = None
-        self.reloc_t = -1e9
-        self.reloc_hits = []
-        self.fix_from = 0           # keyframes from here on haven't been checked against the loaded map
-        self.fixes = 0
-        self.pending = None         # (yaw, xyz) of drift fixes still to work in (see _apply_pending)
-        self.applied = (0.0, np.zeros(3))   # fixes worked in so far: each look + this = where the map puts it
-        self.fix_hist = collections.deque() # (t, yaw, xyz) of those, for the average over fix_window
-        self.fix_cand = None        # a fix that disagreed with the others: used only if the next one agrees
-        self.pend_t = None
-        self.last_fix = None        # (m, deg) of the last fix accepted
-        self.fixed = False          # the map stays as it is: depth only shows obstacles that come and go on it
-        self.fix_t = -1e9           # last time a look at the map's keyframes agreed with (and corrected) the pose
-        self.relax_t = None
+        self.home = None            # where navigation started: "back to start" goes here
         self.now_t = 0.0            # `now` of the last frame
-        self.lost_hits = []         # fixed map, no fix for a while: looks at the whole map for where it is
-        self.reloc_tries = self.reloc_best = 0   # while locating: looks taken, most points matched in one
-        self.saved_t = None
-        self.track = []             # (t, x, y, yaw) of each frame, for saving
         self.goal = None
         self.path = None
         self.trail = []
         self.plan_t = -1e9
-        self.map_t = -1e9           # last depth frame time put in the map
+        self.map_t = -1e9           # last depth frame time put in the grid
         self.map_wall = -1e9
         self.front = None
         self.front_t = -1e9
-        self.near_obst = np.zeros((0, 3))  # obstacle points near the rover it saw but can't see now (map frame)
+        self.near_obst = np.zeros((0, 3))  # obstacle points near the rover it saw but can't see now
         self.obst_keys = np.zeros(0, np.int64)  # the last depth frame's obstacle cells (5 cm), to confirm them
         self.lost_since = None
         self.track_mode, self.inliers = "", 0
@@ -870,7 +697,7 @@ class NavCore:
         self.lat = None                       # (camera to the worker, held in the worker) for the last frame, s
         self.comp = collections.deque()       # (time, rover heading from the BNO055)
         self.mag_cal = None                   # its magnetometer's calibration, 0-3
-        self.comp_off = None                  # map heading minus compass heading (fixed once learned; saved)
+        self.comp_off = None                  # navigation's heading minus compass heading (fixed once learned)
         self.comp_learn = []                  # (t, offset) while learning it
         self.comp_t = None
         self.comp_sm = None                   # camera minus compass, smoothed
@@ -879,7 +706,6 @@ class NavCore:
         self.comp_dist = None                 # (since, disagreement before) while the compass is pulled off
         self.comp_hold = -1e9
         self.comp_state, self.comp_err = "off", None
-
 
     # ---- inputs
     def add_imu(self, batch):
@@ -907,12 +733,12 @@ class NavCore:
 
     def use_compass(self, t, mode):
         """The camera's heading is right from frame to frame but drifts; the compass is noisy and disturbed near steel
-        and motors but doesn't drift. Learn the angle between the map and magnetic north (a few steady seconds),
-        then turn the map's heading toward the compass's a little each frame (tau seconds to close the gap), but
-        only while the two disagree steadily and by less than the gate: a sudden or big difference is the
-        compass being pulled off, not the camera drifting. On a fixed map that just matched, the map wins."""
+        and motors but doesn't drift. Learn the angle between navigation's x axis and magnetic north (a few steady
+        seconds), then turn the heading toward the compass's a little each frame (tau seconds to close the gap),
+        but only while the two disagree steadily and by less than the gate: a sudden or big difference is the
+        compass being pulled off, not the camera drifting."""
         o = self.o
-        if not o.compass or not self.located or self.pose is None:
+        if not o.compass or self.pose is None:
             self.comp_state = "off"
             return
         yb = self.compass_at(t)
@@ -935,7 +761,7 @@ class NavCore:
                 if np.degrees(np.std([wrap(v - m) for v in a])) < 4.0:  # steady (the compass is a degree or two noisy)
                     self.comp_off = m
                     self.comp_sm = None
-                    self.log(f"Navigation: compass in use (map is {math.degrees(m):.0f}° from magnetic north)")
+                    self.log(f"Navigation: compass in use (start heading {math.degrees(m):.0f}° from magnetic north)")
             self.comp_state = "learning"
             return
         e = wrap(yb + self.comp_off - yaw)
@@ -969,9 +795,6 @@ class NavCore:
         if abs(self.comp_sm) > math.radians(o.compass_gate):
             self.comp_state = "disagrees"
             return
-        if self.fixed and self.now_t - self.fix_t < 2.0:
-            self.comp_state = "ok (map)"
-            return
         self.comp_state = "ok"
         g = min(1.0, dt / o.compass_tau)
         s = self.slam
@@ -994,8 +817,6 @@ class NavCore:
 
     # ---- commands
     def set_goal(self, x, y):
-        if not self.located:
-            return False
         self.goal = (float(x), float(y))
         self.path, self.plan_t = None, -1e9
         self.follow.reset()
@@ -1003,7 +824,7 @@ class NavCore:
         return True
 
     def goto_rel(self, fwd, left):
-        if self.pose is None or not self.located:
+        if self.pose is None:
             return False
         x, y, yaw = self.pose
         return self.set_goal(x + fwd * math.cos(yaw) - left * math.sin(yaw),
@@ -1012,12 +833,12 @@ class NavCore:
     def clear_goal(self, why=""):
         self.goal, self.path, self.cmd = None, None, (0.0, 0.0)
         self.follow.reset()
-        if self.state not in ("starting", "lost", "locating"):
-            self.state, self.why = "mapping", why
+        if self.state not in ("starting", "lost"):
+            self.state, self.why = "ready", why
 
     # ---- one frame
     def step(self, t, bgr, now=None):
-        """Track this frame, add the newest depth to the map, plan, steer. Returns the drive command."""
+        """Track this frame, add the newest depth to what it has seen, plan, steer. Returns the drive command."""
         now = time.monotonic() if now is None else now
         self.now_t = now
         t0 = time.perf_counter()
@@ -1040,12 +861,6 @@ class NavCore:
             self.cmd = (0.0, 0.0)
             return self.cmd
         self.track_mode, self.inliers = mode, inl
-        if self.anchors is not None and mode == "visual":
-            try:
-                self.relocate(pts, des, now)
-            except Exception as e:  # cv2 can throw on odd input; the next frame tries again
-                self.log(f"Navigation: locating: {type(e).__name__}: {e}", "w")
-        self._apply_pending(t)
         R_wc, p_wc = self.slam.R_wc, self.slam.p_wc
         self.R_wb = R_wc @ self.R_cb
         self.p_wb = p_wc - self.R_wb @ self.cam_xyz
@@ -1059,21 +874,19 @@ class NavCore:
             self.yaw_hist.popleft()
 
         self.use_compass(t, mode)
-        if self.home is None and self.located:
+        if self.home is None:
             self.home = self.pose[:2]
-            self.home_pose = (*self.pose, float(p_wc[2]))
-        if self.located:
-            self.track.append((t, *self.pose))
-        if self.located and (not self.trail or
-                             math.hypot(self.trail[-1][0] - self.pose[0], self.trail[-1][1] - self.pose[1]) > 0.05):
+        self.grid.follow(*self.pose[:2])
+        if not self.trail or math.hypot(self.trail[-1][0] - self.pose[0], self.trail[-1][1] - self.pose[1]) > 0.05:
             self.trail.append(self.pose[:2])
+            del self.trail[:-2000]
             if self.lost_since is None:  # only where it's sure it was
                 self.grid.visit(self.pose[0], self.pose[1], self.o.rover_width / 2)
 
         dep = self.depth.newest()
         if dep is not None and dep[0] != self.map_t and now - self.map_wall >= 1.0 / self.o.map_hz \
                 and abs(dep[0] - t) < 0.1:
-            self.add_to_map(dep[0], self.depth.decode(*dep), t, R_wc, p_wc)
+            self.add_to_grid(dep[0], self.depth.decode(*dep), t, R_wc, p_wc)
             self.map_wall = now
 
         lost = mode == "imu"
@@ -1160,7 +973,9 @@ class NavCore:
                     f"is depth running at its frame rate?")
         return "too few features with depth: point the camera at something with texture, 0.5-4 m away"
 
-    def add_to_map(self, td, D, t, R_wc, p_wc):
+    def add_to_grid(self, td, D, t, R_wc, p_wc):
+        """One depth frame into the grid of what it has seen lately (which fades as it goes), and the free distance
+        straight ahead."""
         R = R_wc @ self.imu.delta_cam(t, td)  # the camera when the depth was taken
         Pc, cols = depth_points(D, self.K)
         P = Pc @ R.T + p_wc
@@ -1170,12 +985,8 @@ class NavCore:
             return
         floor_z = p_wc[2] - self.floor.h
         ends, hits, _, obst = scan(P, cols, p_wc, floor_z, self.o, (D.shape[1] + 3) // 4)
-        if self.located:  # until then, it doesn't know where on the loaded map this goes
-            self.grid.integrate(p_wc[:2].copy(), ends, hits, self.o.depth_min)
-            if self.fixed:
-                if self.relax_t is not None:
-                    self.grid.relax(math.exp(-max(0.0, td - self.relax_t) / self.o.live_keep))
-                self.relax_t = td
+        self.grid.fade(td, self.o.forget)
+        self.grid.integrate(p_wc[:2].copy(), ends, hits, self.o.depth_min)
         self.map_t = td
         # anything right in front of the rover: what this frame sees, and what it saw before that it can't see now
         # (closer than the stereo measures, or below the picture). A foot it drove up to used to vanish from the
@@ -1187,10 +998,10 @@ class NavCore:
         # the third nearest point, so one or two stray depth pixels don't stop it
         self.front = float(ahead[min(2, len(ahead) - 1)] - self.o.rover_len / 2) if len(ahead) >= 3 else None
         self.front_t = td
-        if self.located and self.front is not None and self.front < self.o.slow_dist:
-            # really there, seen just now: where the rover once drove no longer counts as passable
-            close = Pn[lane & (Pb[:, 0] - self.o.rover_len / 2 < self.o.slow_dist)]
-            self.grid.unbeen(close[:, :2], self.o.robot_radius)  # the margin too, or paths would skim it
+        # what it knows is close by but can't see now (too close for the stereo, or beside the rover since it
+        # turned) stays in the grid however long ago it was seen: a box it's going round isn't forgotten while
+        # it's alongside
+        self.grid.mark(self.near_obst[:, :2])
 
     def _near_obstacles(self, Pobs, R, p_wc, shape, keep=1.5, cell=0.03):
         """This frame's obstacle points plus the remembered ones it can't see now, within `keep` m of the rover.
@@ -1252,14 +1063,9 @@ class NavCore:
 
     def decide(self, now):
         o = self.o
-        if not self.located:
-            self.state = "locating"
-            self.why = ("look at somewhere on the map it has seen, or press \"At the start\""
-                        if self.anchors is not None else "this map has no keyframes: press \"At the start\"")
-            return (0.0, 0.0)
         if self.goal is None:
             if self.state not in ("arrived",):
-                self.state = "mapping"
+                self.state = "ready"
                 self.why = "" if self.lost_since is None else "tracking lost"
             return (0.0, 0.0)
         if self.lost_since is not None and now - self.lost_since > o.lost_stop:
@@ -1293,7 +1099,8 @@ class NavCore:
                 self.path = None
                 self.state, self.why = "blocked", why
                 return (0.0, 0.0)
-            if forced or not o.path_keep or self._better(path):
+            # the straight line, once it's clear, always: that's where it's going
+            if forced or not o.path_keep or len(path) == 2 or self._better(path):
                 self.follow.reset()
                 self.path = path
         if self.board.get("arm") is False:
@@ -1301,6 +1108,13 @@ class NavCore:
             return (0.0, 0.0)
         front = self.front if now - self.front_t < 1.0 else None
         v, w, self.dgoal, why = self.follow(self.pose[0], self.pose[1], self.yaw_ahead(now), self.path, front)
+        if why.startswith("blocked") and self.planner.goal_moved and self.dgoal < o.stop_dist + 0.2:
+            # the goal is inside what's in front (a box, a wall): this is as close as it gets
+            self.log(f"Navigation: arrived as close as it can get: the goal is inside something "
+                     f"{math.hypot(self.goal[0] - self.pose[0], self.goal[1] - self.pose[1]):.2f} m away")
+            self.goal, self.path = None, None
+            self.state, self.why = "arrived", "as close as it can get"
+            return (0.0, 0.0)
         if why == "arrived":
             self.log(f"Navigation: arrived ({self.dgoal:.2f} m from the goal)")
             self.goal, self.path = None, None
@@ -1310,7 +1124,6 @@ class NavCore:
         self.why = why if why.startswith("blocked") else ""
         return (round(v, 3), round(w, 3))
 
-    # ---- saved maps
     def _move(self, R, t, first_kf=0):
         """Move the tracker (and its keyframes from first_kf on) by x -> R x + t."""
         s = self.slam
@@ -1325,286 +1138,11 @@ class NavCore:
             pt, pts, des, Rk, pk, tol = s.pending_kf
             s.pending_kf = (pt, pts, des, R @ Rk, R @ pk + t, tol)
 
-    def _yaw_of(self, R_wc_map, tilt=4.0):
-        """The yaw turning the tracker's frame into the map's, given where the camera is on the map; None when the
-        two disagree about which way is up by more than `tilt` degrees (a bad match)."""
-        R_M = R_wc_map @ self.slam.R_wc.T
-        th = math.atan2(R_M[1, 0], R_M[0, 0])
-        return None if V.angle_deg(rot_z(th).T @ R_M) > tilt else th
-
-    def _placed(self, why):
-        self.located = True
-        self.fix_from = len(self.slam.kfs)
-        self.pending = self.fix_cand = None
-        self.fix_hist.clear()
-        self.fix_t = self.now_t
-        self.reloc_hits = []
-        self.trail = []
-        self.plan_t = -1e9
-        self.state, self.why = "mapping", ""
-        self.log(f"Navigation: found itself on the map ({why})")
-
-    def relocate(self, pts, des, now):
-        """Against a loaded map: find where it is (until located), then keep checking against it to undo drift."""
-        s, K = self.slam, self.slam.K
-        if not self.located:
-            if now - self.reloc_t < 0.3:
-                return
-            self.reloc_t = now
-            self.reloc_tries += 1
-            r = self.anchors.locate(pts, des, K)
-            if r is None:
-                return
-            R_v, p_v, n = r
-            self.reloc_best = max(self.reloc_best, n)
-            # the whole rotation, not just the yaw: the map knows which way is up better than a tracker that
-            # started a moment ago (its IMU may not have settled); a big disagreement is a bad match
-            th = self._yaw_of(R_v, tilt=15.0)
-            if th is None:
-                return
-            R_M = R_v @ s.R_wc.T
-            t = p_v - R_M @ s.p_wc
-            # two looks that agree (or one very clear one) before believing it
-            self.reloc_hits = [h for h in self.reloc_hits if now - h[0] < 4.0]
-            agree = any(abs(wrap(th - h[1])) < math.radians(5) and np.linalg.norm(t[:2] - h[2][:2]) < 0.3
-                        for h in self.reloc_hits)
-            self.reloc_hits.append((now, th, t))
-            if agree or n >= 120:
-                self._move(R_M, t)
-                self._placed(f"{n} points matched")
-            return
-        if now - self.reloc_t < (0.3 if self.fixed else 1.0):  # a fixed map is all it has to go by: look often
-            return
-        self.reloc_t = now
-        first_kf = max(0, min(self.fix_from, len(s.kfs) - s.LOCAL_KFS))
-        r = self.anchors.check(pts, des, K, s.R_wc, s.p_wc)
-        if r is not None:
-            R_v, p_v, n = r
-            dth = self._yaw_of(R_v)
-            c = s.p_wc.copy()
-            if dth is not None and abs(dth) <= math.radians(10) and np.linalg.norm(p_v - c) <= 0.6:
-                self._accept_fix(dth, p_v - c, now)
-                return
-        if not self.fixed or now - self.fix_t < 3.0 or now - self.relost_t < 1.0:
-            return
-        # On a fixed map with no fix for 3 s: it may have drifted past what the check above accepts. Look over the
-        # whole map, as when it first found itself, and move there once two looks agree.
-        self.relost_t = now
-        r = self.anchors.locate(pts, des, K)
-        if r is None:
-            return
-        R_v, p_v, n = r
-        th = self._yaw_of(R_v)
-        if th is None:
-            return
-        R_M = rot_z(th)
-        t = p_v - R_M @ s.p_wc
-        self.lost_hits = [h for h in self.lost_hits if now - h[0] < 4.0]
-        agree = any(abs(wrap(th - h[1])) < math.radians(5) and np.linalg.norm(t[:2] - h[2][:2]) < 0.3
-                    for h in self.lost_hits)
-        self.lost_hits.append((now, th, t))
-        if agree or n >= 120:
-            jump = float(np.linalg.norm(p_v[:2] - s.p_wc[:2]))
-            self._move(R_M, t, first_kf)
-            self.pending = self.fix_cand = None
-            self.fix_hist.clear()
-            self.fix_from = len(s.kfs)
-            self.fixes += 1
-            self.fix_t = now
-            self.lost_hits = []
-            self.path, self.plan_t = None, -1e9
-            self.follow.reset()
-            self.log(f"Navigation: back on the map: moved {jump:.2f} m, turned {math.degrees(th):.0f}°")
-
-    relost_t = -1e9
-
-    def _accept_fix(self, dth, dp, now):
-        """A drift check found the camera dth (yaw) and dp (m, map frame) away from where the map says it is. It's
-        not applied at once (the pose would jump and the rover swerve after it) but worked in by _apply_pending.
-        Each look, plus what has been worked in so far, says where the map puts the rover; the correction aims at
-        the average of the looks over the last fix_window seconds. A look far from what's pending (3°, 15 cm) is
-        used only if the next agrees. Where the map disagrees with itself (a place mapped twice, a little
-        apart), looks alternate between two answers: following each made the rover zigzag, the average doesn't."""
-        dp = np.asarray(dp, float)
-        ref = self.pending if self.pending is not None else (0.0, np.zeros(3))
-
-        def far(a, b):
-            return abs(wrap(a[0] - b[0])) > math.radians(3) or np.linalg.norm(a[1][:2] - b[1][:2]) > 0.15
-
-        new = (float(dth), dp)
-        if far(new, ref):
-            if self.fix_cand is None or far(new, self.fix_cand):
-                self.fix_cand = new
-                return False
-            ref = self.fix_cand  # two in a row agree: that's where it is
-        self.fix_cand = None
-        ay, ap = self.applied
-        self.fix_hist.append((now, ay + new[0], ap + new[1]))
-        while self.fix_hist and now - self.fix_hist[0][0] > self.o.fix_window:
-            self.fix_hist.popleft()
-        T = np.array([h[0] - now for h in self.fix_hist])
-        Y = np.array([[h[1], *h[2]] for h in self.fix_hist])
-        fit = Y.mean(axis=0)
-        if len(T) >= 4 and T[-1] - T[0] > 1.0:
-            # Drift grows steadily: the looks lie on a straight line, and reading it at now follows the drift
-            # without the average's lag. Looks that jump about it (the map disagreeing with itself) get the
-            # average instead, or the rover would chase every jump.
-            A = np.c_[np.ones(len(T)), T]
-            coef = np.linalg.lstsq(A, Y, rcond=None)[0]
-            res = Y - A @ coef
-            if math.degrees(np.sqrt((res[:, 0] ** 2).mean())) < 1.0 and \
-                    np.sqrt((res[:, 1:3] ** 2).sum(1).mean()) < 0.04:
-                fit = coef[0]
-        ty, tp = float(fit[0]), fit[1:]
-        self.pending = (ty - ay, tp - ap)
-        self.last_fix = (float(np.linalg.norm(dp[:2])), math.degrees(abs(dth)))
-        self.fixes += 1
-        self.fix_t = now
-        self.lost_hits = []
-        return True
-
-    def _apply_pending(self, t):
-        """Work in the pending drift fix, at most fix_rate_yaw / fix_rate_pos, turning about the camera."""
-        last, self.pend_t = self.pend_t, t
-        s = self.slam
-        if self.pending is None or s.R_wc is None or last is None:
-            return
-        dt = min(0.5, max(0.0, t - last))
-        dth, dp = self.pending
-        a = float(np.clip(dth, -math.radians(self.o.fix_rate_yaw) * dt, math.radians(self.o.fix_rate_yaw) * dt))
-        n = float(np.linalg.norm(dp))
-        step = dp if n <= self.o.fix_rate_pos * dt else dp * (self.o.fix_rate_pos * dt / n)
-        R = rot_z(a)
-        c = s.p_wc.copy()
-        self._move(R, c + step - R @ c, max(0, min(self.fix_from, len(s.kfs) - s.LOCAL_KFS)))
-        self.applied = (self.applied[0] + a, self.applied[1] + step)
-        dth, dp = dth - a, dp - step
-        if abs(dth) < 1e-4 and np.linalg.norm(dp) < 1e-4:
-            self.pending = None
-            self.fix_from = len(s.kfs)
-        else:
-            self.pending = (dth, dp)
-
-    def _keyframes(self, new=True):
-        """The loaded map's keyframes plus (new) this session's that add something: lists R, p, X, D and offsets."""
-        keep = []
-        R, P, X, Dd = [], [], [], []
-        if self.anchors is not None:
-            a = self.anchors
-            keep = list(zip(a.R, a.p))
-            for i in range(len(a)):
-                sl = slice(a.off[i], a.off[i + 1])
-                R.append(a.R[i]), P.append(a.p[i]), X.append(a.X[sl]), Dd.append(a.D[sl])
-        nr = []
-        if new:
-            nr, npp, nx, nd = pick_keyframes(self.slam.kfs[self._session_kf0:], keep)
-            R += nr; P += npp; X += nx; Dd += nd
-        off = np.concatenate([[0], np.cumsum([len(x) for x in X])]).astype(np.int64) if X else np.zeros(1, np.int64)
-        return R, P, X, Dd, off, len(nr)
-
-    def fix_map(self, on):
-        """on: keep the map as it is from now on, and find the rover on it by its keyframes (this session's too);
-        off: mapping again. Returns an error text, or None."""
-        if bool(on) == self.fixed:
-            return None
-        if not on:
-            self.fixed, self.grid.base = False, None
-            return None
-        if self.grid.x0 is None:
-            return "no map yet: drive around first"
-        if self.located:  # this session's keyframes become part of the map it checks against
-            R, P, X, Dd, off, _ = self._keyframes(new=True)
-            if not R:
-                return "no keyframes yet: drive around a little first"
-            self.anchors = Anchors(R, P, np.concatenate(X), np.concatenate(Dd), off)
-            self._session_kf0 = len(self.slam.kfs)
-            self.fix_from = len(self.slam.kfs)
-        self.fixed = True
-        self.grid.base = self.grid.L.copy()
-        self.relax_t = None
-        self.fix_t = self.now_t
-        self.lost_hits = []
-        return None
-
-    def at_start(self):
-        """The person says the rover is where the loaded map started, facing the same way."""
-        if self.located or self.home_pose is None or self.p_wb is None:
-            return False
-        hx, hy, hyaw, hz = self.home_pose
-        th = hyaw - self.pose[2]
-        R = rot_z(th)
-        t = np.array([hx, hy, 0.0]) - R @ self.p_wb
-        t[2] = (hz - self.slam.p_wc[2]) if hz is not None else -self.p_wb[2]
-        self._move(R, t)
-        self._placed("put at the start by hand")
-        return True
-
-    def save_map(self, path, name=""):
-        """Grid, keyframes, start and track to an .npz that load_map (here, or on another run) can use."""
-        if not self.located:
-            raise RuntimeError("not on the loaded map yet: nothing new to save")
-        if self.grid.x0 is None:
-            raise RuntimeError("no map yet")
-        # a fixed map is saved as it was fixed: not the obstacles that came and went, nor new keyframes
-        R, P, X, Dd, off, n_new = self._keyframes(new=not self.fixed)
-        L = self.grid.base if self.fixed and self.grid.base is not None else self.grid.L
-        tmp = path + ".tmp.npz"
-        np.savez_compressed(
-            tmp, version=MAP_VERSION, name=name, saved=time.time(),
-            L=L, been=self.grid.been, origin=[self.grid.x0, self.grid.y0], res=self.grid.res,
-            cam_h=-1.0 if self.floor.h is None else self.floor.h,
-            comp_off=np.nan if self.comp_off is None else self.comp_off,
-            home=np.array(self.home_pose if self.home_pose else (*self.home, 0.0, 0.0), float),
-            pose=np.array(self.pose if self.pose else (0.0, 0.0, 0.0)), trail=np.array(self.trail).reshape(-1, 2),
-            track=np.array(self.track, np.float64).reshape(-1, 4),
-            kf_R=np.array(R, np.float32).reshape(-1, 3, 3), kf_p=np.array(P, np.float32).reshape(-1, 3),
-            kf_off=off, kf_X=(np.concatenate(X) if X else np.zeros((0, 3))).astype(np.float32),
-            kf_D=np.concatenate(Dd) if Dd else np.zeros((0, 32), np.uint8))
-        os.replace(tmp, path)
-        return len(R), n_new
-
-    _session_kf0 = 0
-
-    def load_map(self, path, fixed=False):
-        """Start on a saved map (made live or by `nav.py RECORDING`): its grid, start point and keyframes. The rover
-        isn't on it until relocate() recognises a view, or at_start() is called."""
-        m = np.load(path, allow_pickle=False)
-        g = self.grid
-        g.res = float(m["res"])
-        g.L = m["L"].astype(np.float32)
-        g.been = m["been"].astype(bool) if "been" in m else np.zeros(g.L.shape, bool)
-        g.x0, g.y0 = (float(v) for v in m["origin"])
-        g.version += 1
-        self.fixed = bool(fixed)
-        g.base = g.L.copy() if self.fixed else None
-        self.relax_t = None
-        self.comp_off = float(m["comp_off"]) if "comp_off" in m and np.isfinite(m["comp_off"]) else None
-        self.comp_learn, self.comp_t = [], None
-        if "cam_h" in m and float(m["cam_h"]) > 0 and not self.floor.fixed:
-            self.floor.h = float(m["cam_h"])
-        h = [float(v) for v in m["home"]]
-        self.home = (h[0], h[1])
-        self.home_pose = (h[0], h[1], h[2], h[3]) if len(h) >= 4 else (h[0], h[1], 0.0, None)
-        if "kf_p" in m and len(m["kf_p"]):
-            self.anchors = Anchors(m["kf_R"], m["kf_p"], m["kf_X"], m["kf_D"], m["kf_off"])
-        self.track = [tuple(r) for r in m["track"]] if "track" in m else []
-        self.located = False
-        self._session_kf0 = len(self.slam.kfs)
-        self.map_name = os.path.splitext(os.path.basename(path))[0]
-        self.reloc_tries, self.reloc_best = 0, 0
-        self.state, self.why = "locating", ""
-        return len(self.anchors) if self.anchors is not None else 0
-
     # ---- what the pages show
     def status(self):
         s = {"st": self.state, "why": self.why, "track": self.track_mode, "inl": self.inliers,
-             "ms": round(self.step_ms), "frames": self.frames, "located": self.located, "map_name": self.map_name,
-             "fixes": self.fixes, "saved": self.saved_t, "fixed": self.fixed}
-        if self.fixed and self.located:
-            s["fix_age"] = round(max(0.0, self.now_t - self.fix_t), 1)
-        if not self.located:
-            s["looks"], s["best"] = self.reloc_tries, self.reloc_best
-        if self.pose is not None and self.located:
+             "ms": round(self.step_ms), "frames": self.frames}
+        if self.pose is not None:
             s["pose"] = [round(self.pose[0], 3), round(self.pose[1], 3), round(self.pose[2], 3)]
         if self.home is not None:
             s["home"] = [round(v, 2) for v in self.home]
@@ -1614,14 +1152,10 @@ class NavCore:
                 s["d"] = round(self.dgoal, 2)
         if self.path:
             s["path"] = [[round(x, 2), round(y, 2)] for x, y in self.path]
+            s["straight"] = len(self.path) == 2  # the line to the goal, nothing in the way
         s["trail"] = [[round(x, 2), round(y, 2)] for x, y in self.trail[-400:]]
         s["cmd"] = list(self.cmd)
         s["age"] = round(self.age * 1000)
-        if self.last_fix is not None:
-            pend = (0.0, 0.0) if self.pending is None else \
-                (float(np.linalg.norm(self.pending[1][:2])), math.degrees(abs(self.pending[0])))
-            s["corr"] = [round(self.last_fix[0] * 100, 1), round(self.last_fix[1], 1),
-                         round(pend[0] * 100, 1), round(pend[1], 1)]   # last fix cm, deg; still to work in cm, deg
         s["compass"] = {"st": self.comp_state, "cal": self.mag_cal,
                         "err": None if self.comp_err is None else round(math.degrees(self.comp_err), 1)}
         if self.lat is not None:
@@ -1638,22 +1172,20 @@ class NavCore:
 
 
 def render(grid: Grid, planner: Planner = None, scale=1):
-    """The grid as a picture, north (map +y) up: unknown dark, free grey, obstacles white, no-go margin red."""
+    """What it has seen lately, as a picture with +y up: unknown dark, free grey, obstacles white, no-go margin
+    red."""
     import cv2
     L = grid.L
     img = np.empty(L.shape + (3,), np.uint8)
     img[:] = (34, 30, 27)                       # unknown (BGR)
     img[L < FREE] = (82, 74, 66)                # free
-    if planner is not None and planner.cost is not None and planner.dist is not None:
+    if planner is not None and planner.margin is not None and planner.margin[1:] == (grid.x0, grid.y0):
         f = max(1, int(round(planner.res / grid.res)))
-        margin = planner.dist < planner.o.robot_radius
-        m = np.kron(margin, np.ones((f, f), bool))
+        m = np.kron(planner.margin[0], np.ones((f, f), bool))
         hh, ww = min(m.shape[0], L.shape[0]), min(m.shape[1], L.shape[1])
         sub = img[:hh, :ww]
         sub[m[:hh, :ww] & (L[:hh, :ww] <= OCC)] = (52, 48, 110)
     img[L > OCC] = (235, 235, 235)              # obstacle
-    if grid.base is not None:                   # a fixed map: obstacles it didn't have, seen just now
-        img[(L > OCC) & (grid.base <= OCC)] = (40, 160, 255)
     img = img[::-1]                             # row 0 = top = largest y
     if scale != 1:
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
@@ -1673,7 +1205,6 @@ def worker(inq, outq, opts: dict, *_):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     o = options(**opts.get("o", {}))
     cam_xyz = opts.get("cam_xyz", V.CAM_XYZ_DEFAULT)
-    maps_dir = opts.get("maps", MAPS_DIR)
 
     def put(m):
         try:
@@ -1702,11 +1233,6 @@ def worker(inq, outq, opts: dict, *_):
         for m in msgs if msgs and msgs[0] is not None else []:
             k = m[0]
             if k == "stop":
-                if core is not None and core.located and core.grid.x0 is not None and len(core.track) > 20:
-                    try:  # so turning it off by mistake loses nothing: "last-session" in the map list
-                        put(_command(core, "save", {"name": AUTOSAVE}, log, maps_dir))
-                    except Exception as e:
-                        log(f"Navigation: saving {AUTOSAVE}: {type(e).__name__}: {e}", "e")
                 return
             if k == "calib":
                 if core is None:
@@ -1716,7 +1242,7 @@ def worker(inq, outq, opts: dict, *_):
                         f"Navigation: features at {o.feat_w} px; IMU: the board's BNO055 (the OAK has none)")
                     for c in pending:
                         try:
-                            _command(core, *c, log, maps_dir)
+                            _command(core, *c, log)
                         except Exception as e:
                             log(f"Navigation: {c[0]}: {type(e).__name__}: {e}", "e")
                     pending = []
@@ -1732,9 +1258,7 @@ def worker(inq, outq, opts: dict, *_):
                     pending.append(m[1:])
                 continue
             try:
-                r = _handle(core, m, log, maps_dir)
-                if r is not None:
-                    put(r)
+                _handle(core, m, log)
             except Exception as e:
                 log(f"Navigation: {k}: {type(e).__name__}: {e}", "e")
         now = time.monotonic()
@@ -1777,7 +1301,7 @@ def worker(inq, outq, opts: dict, *_):
                 log(f"Navigation: status: {type(e).__name__}: {e}", "e")
 
 
-def _handle(core, m, log, maps_dir=None):
+def _handle(core, m, log):
     k = m[0]
     if k == "depth":
         core.add_depth(m[1], m[2])
@@ -1788,7 +1312,7 @@ def _handle(core, m, log, maps_dir=None):
     elif k == "board":
         core.board.update(m[1])
     elif k == "cmd":
-        return _command(core, *m[1:], log, maps_dir)
+        _command(core, *m[1:], log)
 
 
 def nv12_to_bgr(data, w, h):
@@ -1803,142 +1327,20 @@ def nv12_to_bgr(data, w, h):
     return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
 
-MAPS_DIR = "~/ugv_maps"
-AUTOSAVE = "last-session"   # what navigation had when it was turned off
-
-
-def map_name(name):
-    """A map's file name from what a person typed: letters, digits, - and _ only."""
-    import re
-    n = re.sub(r"[^A-Za-z0-9_-]+", "-", str(name or "")).strip("-")[:48]
-    return n or time.strftime("map-%Y%m%d-%H%M")
-
-
-def map_path(maps_dir, name):
-    d = os.path.expanduser(maps_dir or MAPS_DIR)
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, map_name(name) + ".npz")
-
-
-def list_maps(maps_dir, only_navmap=False):
-    """Saved maps in one folder, newest first: [{name, path, size, saved}]. only_navmap: just the *_navmap.npz that
-    `nav.py RECORDING` writes next to a recording."""
-    d = os.path.expanduser(maps_dir or MAPS_DIR)
-    out = []
-    try:
-        for f in os.listdir(d):
-            if not f.endswith(".npz") or f.endswith(".tmp.npz") or (only_navmap and not f.endswith("_navmap.npz")):
-                continue
-            p = os.path.join(d, f)
-            try:
-                st = os.stat(p)
-            except OSError:
-                continue
-            if os.access(p, os.R_OK):
-                out.append({"name": f[:-4], "path": p, "size": st.st_size, "saved": st.st_mtime})
-    except OSError:  # missing, or not ours to read
-        pass
-    return sorted(out, key=lambda m: -m["saved"])
-
-
-def find_maps(maps_dir, rec_dirs=()):
-    """Maps wherever they may have been saved: the maps folder first, then ~/ugv_maps of this user, of root (a run
-    with sudo) and of other users, and navmaps next to recordings. Each says which folder (`dir`) it's in."""
-    import glob
-    main = os.path.realpath(os.path.expanduser(maps_dir or MAPS_DIR))
-    dirs = [main, os.path.expanduser(MAPS_DIR), "/root/ugv_maps", *sorted(glob.glob("/home/*/ugv_maps")),
-            *sorted(glob.glob("/Users/*/ugv_maps"))]
-    seen, out = set(), []
-    for d in dirs:
-        r = os.path.realpath(d)
-        if r in seen:
-            continue
-        seen.add(r)
-        for m in list_maps(r):
-            m["dir"] = "" if r == main else r
-            out.append(m)
-    for d in rec_dirs:
-        r = os.path.realpath(os.path.expanduser(d))
-        if r in seen:
-            continue
-        seen.add(r)
-        for m in list_maps(r, only_navmap=True):
-            m["dir"] = r
-            out.append(m)
-    return sorted(out, key=lambda m: (m["dir"] != "", -m["saved"]))
-
-
-AUTOSAVE_KEEP = 3   # last-session, last-session-2, last-session-3: an autosave never wipes out the one before
-
-
-def rotate_autosaves(maps_dir):
-    d = os.path.expanduser(maps_dir or MAPS_DIR)
-    names = [AUTOSAVE] + [f"{AUTOSAVE}-{i}" for i in range(2, AUTOSAVE_KEEP + 1)]
-    for older, newer in reversed(list(zip(names[1:], names[:-1]))):
-        src = os.path.join(d, newer + ".npz")
-        if os.path.exists(src):
-            os.replace(src, os.path.join(d, older + ".npz"))
-
-
-def _command(core, op, args, log, maps_dir=None):
+def _command(core, op, args, log):
     if op == "goal":
-        if core.set_goal(args["x"], args["y"]):
-            log(f"Navigation: going to ({args['x']:.2f}, {args['y']:.2f})")
-        else:
-            log("Navigation: not on the map yet, can't go anywhere", "w")
-    elif op == "load":
-        path = args.get("path") or map_path(maps_dir, args.get("name"))
-        if not os.path.exists(path):
-            log(f"Navigation: no saved map at {path}", "e")
-            return
-        core.clear_goal()
-        n = core.load_map(path, fixed=args.get("fixed", True))
-        log(f"Navigation: loaded map {core.map_name} ({n} keyframes{', fixed' if core.fixed else ''}): " +
-            ("look around where it has been to find itself on it" if n else
-             "it has no keyframes, so put the rover where it started and press \"At the start\""))
-    elif op == "save":
-        name = map_name(args.get("name") or core.map_name)
-        t0 = time.perf_counter()
-        path = map_path(maps_dir, name)
-        try:
-            if name == AUTOSAVE:
-                rotate_autosaves(maps_dir)
-            n, new = core.save_map(path, name)
-        except RuntimeError as e:
-            log(f"Navigation: can't save {name}: {e}", "w")
-            return None
-        except OSError as e:
-            log(f"Navigation: couldn't write {path}: {e}", "e")
-            return None
-        if name != AUTOSAVE:
-            core.map_name = name
-            core.saved_t = time.time()
-        log(f"Navigation: saved map {name} ({n} keyframes, {new} new) to {path} in {time.perf_counter() - t0:.1f} s")
-        return ("saved", name)
-    elif op == "fix":
-        err = core.fix_map(args.get("on", True))
-        if err:
-            log(f"Navigation: can't fix the map: {err}", "w")
-        elif core.fixed:
-            log("Navigation: map fixed: it only finds itself on it now; obstacles that aren't on it are avoided "
-                "and fade from it 15-30 s after they're gone")
-        else:
-            log("Navigation: mapping again: what it sees updates the map")
-    elif op == "here":
-        if core.at_start():
-            log("Navigation: placed at the map's start")
-        else:
-            log("Navigation: \"At the start\" only works on a loaded map before it has found itself", "w")
+        core.set_goal(args["x"], args["y"])
+        log(f"Navigation: going to ({args['x']:.2f}, {args['y']:.2f})")
     elif op == "goto":
         if core.goto_rel(args.get("x", 0.0), args.get("y", 0.0)):
             log(f"Navigation: going {args.get('x', 0):.2f} m ahead, {args.get('y', 0):.2f} m left")
         else:
-            log("Navigation: no position on the map yet, can't go anywhere", "w")
+            log("Navigation: doesn't know where it is yet (camera starting), can't go anywhere", "w")
     elif op == "home":
         if core.home is not None and core.set_goal(*core.home):
             log("Navigation: going back to where it started")
         else:
-            log("Navigation: no position on the map yet", "w")
+            log("Navigation: doesn't know where it is yet (camera starting)", "w")
     elif op == "clear":
         core.clear_goal("goal cleared")
     elif op == "opts":  # settings changed on the page
@@ -1957,11 +1359,9 @@ class NavLink:
 
     CMD_FRESH = 0.4   # s a drive command from the worker stays good for
 
-    def __init__(self, log, cam_xyz, opts=None, maps=MAPS_DIR):
+    def __init__(self, log, cam_xyz, opts=None):
         import multiprocessing as mp
         self.log = log
-        self.maps = maps
-        self.maps_seq = 0  # bumped when the worker saves a map
         self.cam_xyz = list(cam_xyz)
         self.opts = dict(opts or {})
         self.ctx = mp.get_context("spawn")
@@ -1984,7 +1384,7 @@ class NavLink:
         if self.proc is not None:
             return
         self.inq, self.outq = self.ctx.Queue(maxsize=120), self.ctx.Queue(maxsize=60)
-        self.proc = self.ctx.Process(target=worker, args=(self.inq, self.outq, {"o": self.opts, "maps": self.maps,
+        self.proc = self.ctx.Process(target=worker, args=(self.inq, self.outq, {"o": self.opts,
                                                                                  "cam_xyz": self.cam_xyz}),
                                      daemon=True, name="nav")
         self.proc.start()
@@ -1995,7 +1395,7 @@ class NavLink:
             self._put(("calib", *self.calib))
         import threading
         threading.Thread(target=self._reader, args=(self.proc, self.outq), daemon=True, name="nav-reader").start()
-        self.log("Navigation on: mapping as it goes")
+        self.log("Navigation on: tap the map, or give a point, to send the rover there")
 
     def stop(self, why=""):
         proc, self.proc = self.proc, None
@@ -2007,17 +1407,15 @@ class NavLink:
             pass
         outq = self.outq
 
-        def finish():  # it saves the map as "last-session" before it ends: give it time, off the caller's thread
-            proc.join(15)
+        def finish():  # off the caller's thread
+            proc.join(5)
             if proc.is_alive():
                 proc.terminate()
-            try:  # its last words (the save) after _reader stopped listening
+            try:  # its last words after _reader stopped listening
                 while True:
                     m = outq.get_nowait()
                     if m[0] == "log":
                         self.log(m[1], m[2])
-                    elif m[0] == "saved":
-                        self.maps_seq += 1
             except Exception:
                 pass
         import threading
@@ -2057,8 +1455,6 @@ class NavLink:
             elif k == "map":
                 self.map_png, self.map_meta = m[1], m[2]
                 self.map_v += 1
-            elif k == "saved":
-                self.maps_seq += 1
             elif k == "log":
                 self.log(m[1], m[2])
 
@@ -2092,8 +1488,6 @@ class NavLink:
             self.stop()
         elif op == "toggle":
             self.stop() if self.active else self.start()
-        elif op in ("save", "here", "fix") and not self.active:
-            self.log("Navigation is off: start it (or load a map) first", "w")
         else:
             if not self.active:
                 self.start()
@@ -2144,18 +1538,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("rrd", help="a teleop recording with colour video, depth and (ideally) the OAK's IMU")
-    ap.add_argument("--goal", type=float, nargs=2, metavar=("X", "Y"),
-                    help="where to plan to, m in the map frame (default: back to the start)")
+    ap.add_argument("--goal", type=float, nargs=2, default=(5.0, 0.0), metavar=("X", "Y"),
+                    help="the goal it plans to all along the drive, m from where the replay starts: X ahead, Y left "
+                         "(default 5 0)")
     ap.add_argument("--rate", type=float, default=10, help="frames per second to track, as the Jetson would")
     ap.add_argument("--no-viewer", action="store_true", help="don't open Rerun")
-    ap.add_argument("--speed", type=float, default=None, help="drive command for the simulated drive back")
-    ap.add_argument("--map", help="skip the replay: plan on a map saved by an earlier run (FILE_navmap.npz)")
-    ap.add_argument("--locate", metavar="MAP",
-                    help="replay on this saved map: find where the rover is on it, then keep checking (a test of "
-                         "loading a map; with --start, from a point in the middle of the drive)")
-    ap.add_argument("--fixed", action="store_true", help="with --locate: keep the loaded map fixed, as the page does")
-    ap.add_argument("--save-map", metavar="NAME",
-                    help=f"also save the map as NAME in {MAPS_DIR}, where teleop_web.py's Navigate panel lists it")
     ap.add_argument("--start", type=float, default=0.0, help="replay from this many seconds into the recording")
     ap.add_argument("--until", type=float, help="...and stop this many seconds in")
     ap.add_argument("--out", help="output prefix (default: next to the recording)")
@@ -2170,9 +1557,6 @@ def main() -> None:
     import rerun.blueprint as rrb
 
     base = a.out or os.path.splitext(a.rrd)[0]
-    if a.map:
-        plan_saved(a, base)
-        return
     print(f"reading {a.rrd} ...", flush=True)
     d = V.load(a.rrd)
     if not d["video"] or not d["depth"] or d["K"] is None:
@@ -2183,15 +1567,9 @@ def main() -> None:
         K640[0] *= 640 / d["res"][0]
         K640[1] *= 360 / d["res"][1]
     cam_xyz = d["mount_t"] if d["mount_t"] is not None else V.CAM_XYZ_DEFAULT
-    o = options(speed=a.speed, focal_scale=a.focal_scale)
+    o = options(focal_scale=a.focal_scale)
     core = NavCore(K640, d["calib"] or "", cam_xyz, o, log=lambda *x: print(" ", x[0]))
-    truth = None
-    if a.locate:
-        n_kf = core.load_map(a.locate, fixed=a.fixed)
-        m = np.load(a.locate)
-        truth = m["track"] if "track" in m and len(m["track"]) else None
-        print(f"  loaded {a.locate}: {n_kf} keyframes; finding the rover on it ...")
-        errs = []
+    core.board = {"arm": False, "es": False, "src": ""}  # it plans, but the recording decides where the rover goes
     if not d["gyro"]:  # no OAK IMU in this recording: the board's BNO055 (all of it up front, as it's 20 Hz)
         core.oak = core.imu.oak = None
         core.bno.keep = None
@@ -2205,7 +1583,7 @@ def main() -> None:
         rr.spawn(connect=False, memory_limit="30%")
         sinks.insert(0, rr.GrpcSink())
     rr.set_sinks(*sinks, default_blueprint=rrb.Blueprint(rrb.Horizontal(
-        rrb.Spatial2DView(origin="map", name="Map (from above)"),
+        rrb.Spatial2DView(origin="map", name="What it sees, from above"),
         rrb.Vertical(rrb.Spatial2DView(origin="camera", name="Camera"),
                      rrb.TextLogView(origin="nav", name="Navigation")), column_shares=[3, 1]), collapse_panels=True))
 
@@ -2218,6 +1596,7 @@ def main() -> None:
     ei = 0
     cc = __import__("av").CodecContext.create("h264", "r")
     times, last_t, n = [], -1e9, 0
+    kinds = collections.Counter()  # plans: straight, round, none
     t0_wall = time.monotonic()
     t_first = d["video"][0][0]
     import av
@@ -2246,136 +1625,32 @@ def main() -> None:
                 break
             last_t = tf
             bgr = fr.reformat(width=640, height=360, format="bgr24").to_ndarray()
-            was = core.located
+            plan_t = core.plan_t
             core.step(tf, bgr, now=tf)
             n += 1
-            if a.locate and core.located and not was:
-                print(f"  located after {tf - t_first - a.start:.1f} s ({n} frames) at "
-                      f"({core.pose[0]:+.2f}, {core.pose[1]:+.2f}, {math.degrees(core.pose[2]):+.0f} deg)")
-            if truth is not None and core.located and core.pose is not None:
-                i = int(np.argmin(np.abs(truth[:, 0] - tf)))
-                if abs(truth[i, 0] - tf) < 0.1:  # the same moment of the drive that made the map
-                    errs.append((tf, math.hypot(core.pose[0] - truth[i, 1], core.pose[1] - truth[i, 2]),
-                                 abs(math.degrees(wrap(core.pose[2] - truth[i, 3])))))
+            if core.goal is None and core.pose is not None and core.state != "starting":
+                core.goto_rel(*a.goal)
+            if core.plan_t != plan_t:
+                kinds["none" if core.path is None else "straight" if len(core.path) == 2 else "round"] += 1
             if n % 5 == 0:
                 rr.set_time("time", timestamp=tf)
                 log_map(rr, core)
                 ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 70])
                 rr.log("camera", rr.EncodedImage(contents=jpg.tobytes(), media_type="image/jpeg"))
             if n % 50 == 0 and core.pose is not None:
-                print(f"  {tf - t_first:6.1f} s  {core.track_mode:10s} {core.state:9s} at "
+                plan = "-" if core.path is None else "straight" if len(core.path) == 2 else f"round ({len(core.path)} pts)"
+                print(f"  {tf - t_first:6.1f} s  {core.track_mode:10s} {plan:15s} at "
                       f"({core.pose[0]:+.2f}, {core.pose[1]:+.2f})"
                       f"  floor {core.floor.h if core.floor.h is None else round(core.floor.h, 3)} m below the camera"
                       f"  {core.step_ms:.0f} ms/frame", flush=True)
     print(f"replayed {n} frames in {time.monotonic() - t0_wall:.0f} s; camera {core.floor.h:.3f} m above the floor")
-    if a.locate:
-        if not core.located:
-            sys.exit("never found itself on the map")
-        if errs:
-            e = np.array(errs)
-            print(f"  against the drive that made the map: position error median {np.median(e[:, 1]):.2f} m, "
-                  f"worst {e[:, 1].max():.2f} m; heading median {np.median(e[:, 2]):.1f} deg, worst "
-                  f"{e[:, 2].max():.1f} deg; {core.fixes} drift corrections")
-    nk, _ = core.save_map(base + "_navmap.npz", os.path.basename(base))
-    print(f"wrote {base}_navmap.npz ({nk} keyframes, {os.path.getsize(base + '_navmap.npz') / 1e6:.1f} MB)")
-    if a.save_map:
-        path = map_path(MAPS_DIR, a.save_map)
-        core.save_map(path, map_name(a.save_map))
-        print(f"saved as {path}: load it from the Navigate panel")
-    else:
-        print(f"  (to load it on the rover: copy it to the Jetson's {MAPS_DIR}/NAME.npz, or run with --save-map NAME)")
-
-    # plan from where the drive ended, then simulate driving it on the map
-    goal = tuple(a.goal) if a.goal else core.home
-    print(f"planning from ({core.pose[0]:.2f}, {core.pose[1]:.2f}) to ({goal[0]:.2f}, {goal[1]:.2f}) ...")
-    core.planner.update(core.grid)
-    tp = time.perf_counter()
-    path, why = core.planner.plan(core.pose[:2], goal)
-    print(f"  {'found' if path else 'no path: ' + why} in {(time.perf_counter() - tp) * 1000:.0f} ms")
-    sim = simulate(core, goal) if path else []
-    if path:
-        L = sum(math.hypot(b[0] - a_[0], b[1] - a_[1]) for a_, b in zip(path[:-1], path[1:]))
-        print(f"  path {L:.1f} m, {len(path)} points; simulated drive: {len(sim)} steps, "
-              f"ended {math.hypot(sim[-1][0] - goal[0], sim[-1][1] - goal[1]):.2f} m from the goal" if sim else "")
+    tot = max(1, sum(kinds.values()))
+    print(f"plans to the goal: {kinds['straight']} straight ({100 * kinds['straight'] / tot:.0f}%), "
+          f"{kinds['round']} round something ({100 * kinds['round'] / tot:.0f}%), {kinds['none']} no way")
     rr.set_time("time", timestamp=last_t + 1)
-    core.path = path
-    core.goal = goal
-    core.trail_sim = sim
-    log_map(rr, core, sim)
-    img = picture(core, path, sim)
-    cv2.imwrite(base + "_nav.png", img)
-    print(f"wrote {base}_nav.png and {base}_nav.rrd")
-
-
-def plan_saved(a, base):
-    """--map: load a saved map and plan on it (no camera, no replay)."""
-    import cv2
-    m = np.load(a.map)
-    core = NavCore(np.eye(3), "", V.CAM_XYZ_DEFAULT, options(speed=a.speed), log=lambda *x: print(" ", x[0]))
-    core.grid.L, (core.grid.x0, core.grid.y0), core.grid.res = m["L"], m["origin"], float(m["res"])
-    core.grid.been = m["been"] if "been" in m else np.zeros(core.grid.L.shape, bool)
-    core.pose, core.home, core.trail = tuple(m["pose"]), tuple(m["home"][:2]), [tuple(p) for p in m["trail"]]
-    goal = tuple(a.goal) if a.goal else core.home
-    print(f"planning from ({core.pose[0]:.2f}, {core.pose[1]:.2f}) to ({goal[0]:.2f}, {goal[1]:.2f}) ...")
-    core.planner.update(core.grid)
-    tp = time.perf_counter()
-    path, why = core.planner.plan(core.pose[:2], goal)
-    print(f"  {'found' if path else 'no path: ' + why} in {(time.perf_counter() - tp) * 1000:.0f} ms")
-    sim = simulate(core, goal) if path else []
-    if path:
-        L = sum(math.hypot(b[0] - a_[0], b[1] - a_[1]) for a_, b in zip(path[:-1], path[1:]))
-        print(f"  path {L:.1f} m, {len(path)} points")
-    if sim:
-        print(f"  simulated drive: {len(sim)} steps of 0.1 s, ended "
-              f"{math.hypot(sim[-1][0] - goal[0], sim[-1][1] - goal[1]):.2f} m from the goal ({core.state})")
-    core.goal = goal
-    cv2.imwrite(base + "_nav.png", picture(core, path, sim))
-    print(f"wrote {base}_nav.png")
-    return core, path, sim
-
-
-def simulate(core, goal, dt=0.1, v_max=0.8, w_max=2.0, t_max=600):
-    """Drive the plan on the map with a simple rover model: speed = throttle * v_max, turn rate = -turn * w_max.
-    Replans every second like the real thing; the "front" check looks along the map."""
-    x, y, yaw = core.pose
-    core.set_goal(*goal)
-    core.board = {"arm": True, "es": False}
-    out = [(x, y)]
-    t = 0.0
-    while t < t_max:
-        core.pose = (x, y, yaw)
-        core.front = map_front(core, x, y, yaw)
-        core.front_t = t
-        v, w = core.decide(t)
-        if core.state in ("arrived", "blocked") and v == 0 and w == 0 and core.goal is None:
-            break
-        if core.state == "blocked" and core.path is None:
-            break
-        yaw = wrap(yaw - w * w_max * dt)
-        x += v * v_max * dt * math.cos(yaw)
-        y += v * v_max * dt * math.sin(yaw)
-        out.append((x, y))
-        t += dt
-    return out
-
-
-def map_front(core, x, y, yaw):
-    """Free distance ahead in the map (instead of a depth frame)."""
-    o, g = core.o, core.grid
-    import cv2
-    # near where it drove, the map may be a drifted copy of a wall seen on another pass; the live camera would see
-    # what's really there, so the simulation assumes clear
-    near_been = cv2.dilate(g.been.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
-    occ = g.occupied() & ~near_been
-    for k in range(int(2.0 / g.res)):
-        dist = k * g.res
-        for side in np.linspace(-o.rover_width / 2, o.rover_width / 2, 5):
-            px = x + (o.rover_len / 2 + dist) * math.cos(yaw) - side * math.sin(yaw)
-            py = y + (o.rover_len / 2 + dist) * math.sin(yaw) + side * math.cos(yaw)
-            i, j = int((py - g.y0) / g.res), int((px - g.x0) / g.res)
-            if 0 <= i < occ.shape[0] and 0 <= j < occ.shape[1] and occ[i, j]:
-                return dist
-    return None
+    log_map(rr, core)
+    cv2.imwrite(base + "_nav.png", picture(core, core.path))
+    print(f"wrote {base}_nav.png (the last frame) and {base}_nav.rrd")
 
 
 def to_px(core, pts, scale=1):
@@ -2384,7 +1659,7 @@ def to_px(core, pts, scale=1):
     return np.c_[(pts[:, 0] - g.x0) / g.res, g.L.shape[0] - (pts[:, 1] - g.y0) / g.res] * scale
 
 
-def log_map(rr, core, sim=None):
+def log_map(rr, core):
     if core.grid.x0 is None:
         return
     img = render(core.grid, core.planner if core.planner.cost is not None else None)
@@ -2402,11 +1677,9 @@ def log_map(rr, core, sim=None):
         rr.log("map/path", rr.LineStrips2D([to_px(core, core.path)], colors=[[60, 170, 255]], radii=1.5))
     if core.goal is not None:
         rr.log("map/goal", rr.Points2D(to_px(core, [core.goal]), radii=6.0, colors=[[60, 170, 255]]))
-    if sim:
-        rr.log("map/simulated", rr.LineStrips2D([to_px(core, sim)], colors=[[250, 220, 60]], radii=1.0))
 
 
-def picture(core, path, sim, scale=3):
+def picture(core, path, scale=3):
     import cv2
     img = render(core.grid, core.planner, scale=scale)
 
@@ -2417,8 +1690,6 @@ def picture(core, path, sim, scale=3):
     line(core.trail, (50, 60, 230), 2)
     if path:
         line(path, (255, 170, 60), 3)
-    if sim:
-        line(sim, (60, 220, 250), 1)
     for pt, col in ((core.home, (90, 220, 60)), (core.goal, (255, 170, 60)), (core.pose[:2], (40, 60, 255))):
         if pt is not None:
             c = to_px(core, [pt], scale)[0].astype(int)

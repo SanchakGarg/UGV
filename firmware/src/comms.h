@@ -28,7 +28,7 @@ String lastTelemetry();  // the latest telemetry JSON (thread-safe copy)
 struct HostSnap {
   bool fresh;     // it reported within the last 3 s
   bool rec;       // recording
-  char nav[12];   // navigation state: "off", "mapping", "driving", ... ("" if it doesn't say)
+  char nav[12];   // navigation state: "off", "ready", "driving", ... ("" if it doesn't say)
   float navD;     // metres to the goal, NAN if none
 };
 HostSnap hostSnap();

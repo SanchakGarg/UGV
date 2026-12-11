@@ -311,10 +311,10 @@ Motion commands (`arm`, `drive`, `tank`, `motors`, `probe`) from a link that `ct
 carries its status as `host` (plus `age`, ms), and the web page shows a record button in the top bar. Pressing it
 sends `rec`, which the board passes on as `host_cmd`. `teleop_web.py` sends `rec` (recording), `pend` (waiting
 for the camera), `secs`, `cam` (`off`, `rest`, `start`, `on`, `err`), `depth`, `msg`, `file` and `nav`
-(`st`: `off`, `starting`, `mapping`, `planning`, `driving`, `blocked`, `lost`, `waiting` or `arrived`; `d`: metres to
+(`st`: `off`, `starting`, `ready`, `planning`, `driving`, `blocked`, `lost`, `waiting` or `arrived`; `d`: metres to
 the goal; `why`). When `nav` is there, a **Nav** chip sits next to the record button: tapping it sends `nav`
-(start / stop), and it shows what navigation is doing (*mapping*, *driving · 3.2 m to go*, *blocked*...). Goals are
-set by tapping the map on the Jetson's page, or with `nav` `goto` / `home` (from a code block, for example). See
+(start / stop), and it shows what navigation is doing (*ready*, *driving · 3.2 m to go*, *blocked*...). Goals are
+set by tapping the Navigate panel on the Jetson's page, or with `nav` `goto` / `home` (from a code block, for example). See
 `jetson/README.md`, *Navigation*.
 
 ### Telemetry
@@ -656,7 +656,7 @@ end
 | Lights only | `frame(t, rover)` · `led.count(strip)` · `led.set(strip, i, r, g, b)` (i from 1, colours 0–255) · `led.fill` · `led.clear` · `led.hsv(h, s, v)` · `led.hex("#rrggbb")` · `ui.slider/color/toggle/button(id, label, ...)` · `ui.get(id)` · `ui.pressed(id)` |
 | Sensors only | `setup()` · `read()` · `interval` · `sensor.add(id, label, unit, {min, max, warn_below, warn_above, decimals})` · `sensor.set/get` · `i2c.read(addr, reg, n)` · `i2c.write(addr, bytes...)` · `i2c.probe(addr)` · `gpio.mode/read/write` on GPIO35 (when the GPIO35 setting is off) and GPIO17/18 (when J6 is off) |
 | Both | `rover.armed estop failsafe online hotspot left right throttle turn battery volts amps heading roll pitch` · `rover.s.<sensor id>` · `rover.stop()` · `rover.estop(why)` · `millis()` · `print(...)` (to the console, 5 lines/s) |
-| The Jetson | `host.send("nav", "start"\|"stop"\|"toggle"\|"home"\|"clear")` · `host.send("nav", "goto", x, y)` (x m ahead, y m left) · `host.send("rec", "toggle"\|"start"\|"stop")` (at most 4 a second) · `host.online()` · `host.nav()` → state (`off` `starting` `locating` `mapping` `planning` `driving` `blocked` `lost` `waiting` `arrived`), metres to go · `host.rec()` |
+| The Jetson | `host.send("nav", "start"\|"stop"\|"toggle"\|"home"\|"clear")` · `host.send("nav", "goto", x, y)` (x m ahead, y m left) · `host.send("rec", "toggle"\|"start"\|"stop")` (at most 4 a second) · `host.online()` · `host.nav()` → state (`off` `starting` `ready` `planning` `driving` `blocked` `lost` `waiting` `arrived`), metres to go · `host.rec()` |
 
 The Code page has the full reference and examples (scanner, battery gauge, Jetson navigation buttons, police
 lights, indicators, obstacle warning; SHT3x, VL53L0X distance with an obstacle stop, bumper switch, I2C scan).

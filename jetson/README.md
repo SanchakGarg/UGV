@@ -85,8 +85,8 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   `-` `+` for speed, `[` `]` for turn speed (how hard `a`/`d` turn, 5 % a step, separate from the forward speed).
   Once navigation has measured the rover's turning, the turn speed also shows in °/s. Both are saved, and
   navigation never goes faster than either (`--turn-speed 0.4` at start).
-- **Navigation:** *Navigate* panel, `n` to turn it on, then tap the map to send the rover there; `h` drives back to
-  where navigation started. The rover's own page has a *Nav* chip for it too. See
+- **Navigation:** *Navigate* panel, `n` to turn it on, then tap where the rover should go: it drives there in a
+  line, round what the camera sees in the way (no map is kept); `h` drives back to where navigation started. The rover's own page has a *Nav* chip for it too. See
   [Navigation](#navigation-go-to-a-point-navpy) below.
 - **Recordings panel:** every `.rrd` in `~/ugv_recordings`, newest first, with its date, start time, length and size,
   and a download button. Free disk space is shown next to it. The recording in progress shows *recording…* and
@@ -128,8 +128,8 @@ python teleop_web.py --no-camera     # start with the camera off (turn it on fro
   command line still wins for that run, and `--settings other.json` uses another file. Speed and turn speed
   changes from the keys or the Drive panel are saved too. The OAK does at most 30 fps above 1080p (2K, 4K) and 60 fps at 1080p and below.
 - Options: `--record-size 2560 1440` (or `3840 2160`, `1920 1080`), `--bitrate 12000` (kbit/s), `--fps 24`,
-  `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--no-nav-explore`,
-  `--maps ~/ugv_maps` (where navigation maps are saved), `--nav-turn 0.5` (steering strength), `--http-port 8000`.
+  `--depth-fps 15`, `--no-video`, `--no-depth`, `--cam-xyz X Y Z`, `--nav-turn 0.5` (navigation's steering
+  strength), `--http-port 8000`.
 - **Can't open the page from another machine?** The script prints the addresses to use when it starts. On the
   Jetson, `curl -I http://localhost:8000` should answer `200 OK`. If it does but the laptop can't connect, check
   that the laptop is on the same network (`ping <jetson-address>`) and that no firewall blocks the port
@@ -149,21 +149,27 @@ carried on. The OAK pipeline itself is not yet tested on hardware.
 
 ## Navigation: go to a point (`nav.py`)
 
-The rover finds its way to a point you pick, around whatever is in the way, using only the OAK: its stereo depth
-and its IMU, through the same visual SLAM as [`vslam.py`](#3d-map-and-path-from-a-recording-vslampy).
+Tell the rover where to go and it drives there in a straight line. If the camera sees something in the way, it
+works out a path round it, then goes back to the straight line. It keeps **no map**: obstacles are what the OAK's
+stereo depth sees now and saw a few seconds ago, and nothing is saved. To know where the goal is as it moves, it
+tracks its own position with the same visual SLAM as
+[`vslam.py`](#3d-map-and-path-from-a-recording-vslampy) (camera, depth, the OAK's IMU and the board's compass).
 
 **Using it**
 
 1. Start `teleop_web.py` as usual and open its page. Arm the rover (`g`, or hold *arm* on the rover's own page).
 2. Turn navigation on: **`n`**, *start navigation* in the *Navigate* panel, the **Nav** chip on the rover's own page
    (the ESP's), or a code block (`host.send("nav", "start")`). The OAK restarts with depth and a small extra
-   stream for navigation; a few seconds later the panel shows *mapping* and a map starts to grow as the camera
-   sees the floor and the walls. Where navigation started is the map's origin: x straight ahead, y to the left.
-3. **Tap the map** where the rover should go. The map has north up, not the rover's heading: the orange box is the
-   rover and its white arrow is the way it faces (at the start that's to the right). Or type a goal under the map:
-   *go [2] m ahead [0.5] m left ▶ go*, measured from where the rover is and the way it faces. It plans a path (the
-   dashed blue line) and drives there, replanning every second. *back to start* (`h`) drives back to where navigation started. *cancel goal* stops it. Drag to
-   look around the map, the wheel or ＋ / － to zoom, ◎ to follow the rover again.
+   stream for navigation; a few seconds later the panel says *ready*. Where navigation started is the origin:
+   x straight ahead, y to the left.
+3. **Tap the panel** where the rover should go, or type a goal under it: *go [2] m ahead [0.5] m left ▶ go*,
+   measured from where the rover is and the way it faces. The panel is drawn with +y up, not the rover's heading:
+   the orange box is the rover and its white arrow is the way it faces (at the start that's to the right). The
+   blue line is the way it's going: **solid** when it's the straight line, **dashed** when it's going round
+   something, and the panel says which. Grey is floor it can see, white is an obstacle, dark red is too close to
+   one for the rover to fit. Out of view, they fade within about 15 s. *back to start* (`h`) drives back
+   to where navigation started; *cancel goal* stops it. Drag to look around, the wheel or ＋ / － to zoom, ◎ to
+   follow the rover again.
 4. From the rover's own page or a code block, `host.send("nav", "goto", 3, 0)` goes 3 m ahead and
    `host.send("nav", "home")` goes back. The *Jetson navigation buttons* example on its Code page puts those on
    the Lights page and colours the front strip by what navigation is doing.
@@ -172,9 +178,11 @@ Navigation drives only while the rover is armed, and **lets go of its goal as so
 the pad on this page, or the rover's own page. It also stops, and says why in the panel, when:
 - it **can't see enough** to know where it is (blank wall, dark, camera covered) for more than 0.5 s: *lost*. It
   goes on once it sees features again;
-- something is **closer than 40 cm in front**, in the latest depth frame, whatever the map says: *blocked*. It
-  replans around it once it's in the map;
-- there's **no way through** what it has mapped: *blocked*;
+- something is **closer than 40 cm in front**, in the latest depth frame: *blocked*. It looks for a way round at
+  once;
+- there's **no way round** what it sees: *blocked*;
+- the goal is **inside something** (a box, a wall): it drives as close as it can and says *arrived (as close as it
+  can get)*;
 - the board is **e-stopped** (goal dropped) or **disarmed** (*waiting: arm the rover to go*);
 - the commands stop arriving: the board's own failsafe stops the motors after 0.5 s.
 
@@ -184,75 +192,40 @@ While navigating, the video is recorded at most at 1080p and 15 fps (720p at 10 
 so): navigation already has it running depth and a second colour output, and 2K on top is the likeliest load to
 crash it.
 Besides the video, depth and IMU, the recording then has what navigation thought, about 5 times a second:
-`nav/state` (mapping, driving, blocked, …, with the reason), `nav/pose` (x, y, heading), `nav/goal`, `nav/cmd`
+`nav/state` (ready, driving, blocked, …, with the reason), `nav/pose` (x, y, heading), `nav/goal`, `nav/cmd`
 (the throttle and turn it wanted, before the page's speed limit; `rover/cmd` is what was actually sent),
 `nav/tracking` (features matched, ms per frame) and `nav/status` (all of it, path included, as JSON).
 
-**Saving and loading maps**
-
-A map can be kept and used again, so the rover doesn't have to explore a place every time:
-
-- **Save:** *💾 save map* while navigation is on asks for a name and keeps the map on the Jetson, in
-  `~/ugv_maps/NAME.npz` (`--maps` changes the folder); the Log says the full path. Saving again under the same name
-  adds what's new. Turning navigation off also saves it as **last-session**, and the two before it are kept as
-  **last-session-2** and **-3**, so nothing is lost by accident.
-- **The list** shows the maps folder first, then maps found in other places a map may have ended up: `~/ugv_maps`
-  of root (a run with `sudo`) and of other users, and `*_navmap.npz` next to the recordings (`nav.py RECORDING`).
-  Those say which folder they're in; loading one works the same, and saving it puts it in the maps folder.
-- **Load:** pick a map in the list under the Navigate panel and press *📂 load*. Navigation starts (if it was off)
-  with that map, **fixed** (below), and the panel says *locating…*: the rover doesn't know where it is on the map
-  yet.
-- **Finding itself on it:** the saved map keeps the camera's keyframes (the features it tracked, in 3D, and where
-  it saw them from). It compares what the camera sees with them a few times a second and, once two looks agree
-  (or one matches very clearly), it puts the rover on the map. Point the camera at a part it has seen before,
-  facing the same way it was driven; on the corridor drive it found itself within half a second from anywhere
-  along it. Taps on the map are ignored until then.
-- **📍 at the start** is the fallback: put the rover where the map was started, facing the same way, and press it.
-  It's the only way for maps without keyframes (made before this version); saving such a map again adds them.
-- **While it drives on a saved map** it keeps checking against the keyframes (*drift fixes* in the panel, with
-  the size of the last one), so the walls line up with the saved ones. A fix isn't applied in one go: the pose
-  glides there (at most 8°/s and 30 cm/s, `fix_rate_yaw` / `fix_rate_pos`), so the rover doesn't swerve after
-  it. The looks of the last 4 s (`fix_window`) are combined: if they lie on a steady line (drift), it follows
-  the line; if they jump about (a place mapped twice, a little apart, so the map disagrees with itself) it uses
-  their average and drives straight between them instead of zigzagging from one to the other. A recording made
-  while navigating has them as `nav/corr` (last fix cm and degrees, and what's still being worked in).
-- **🔒 fix map: map once, then only drive on it.** Drive around once to make the map, then press *🔒 fix map*
-  (a loaded map starts fixed). From then on:
-  - the map stays as it was: the rover only finds itself on it. It checks against the map's keyframes about three
-    times a second (once a second while mapping), and if nothing matched for 3 s (it drifted further than a check
-    accepts) it searches the whole map and jumps back once two looks agree (*back on the map* in the Log). The map
-    row shows *● on the map*, or how long since the last match;
-  - obstacles that aren't on the map (a person, a box) are still seen by the depth, shown **orange**, and planned
-    around with the rover's whole margin, even where it drove when mapping; once they're gone they fade from the
-    map within 15-30 s. Walls of the map stay whatever the depth says;
-  - *💾 save* writes the map as it was fixed (no passing obstacles, no new keyframes).
-
-  *🔓 map again* goes back to mapping (to add a room, say), and *🔒* again fixes the bigger map. In a test replaying
-  the corridor drive on its own map with drift added to the tracker (3°/s and 3 cm/s, far worse than the real one),
-  the fixed map kept the rover within 4 cm of where it really was (median; 0.8 m at worst, while drift built up
-  before a jump back); checking once a second as before, it lost the map altogether (14 m off).
-- **Maps from recordings:** `python nav.py RECORDING.rrd --save-map corridor` (run on the Jetson, or copy the
-  `RECORDING_navmap.npz` it writes to `~/ugv_maps/corridor.npz`) makes a map from a drive you recorded earlier.
-
-A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path driven).
-
-**How it works** (once per camera frame, about 10 a second on the Jetson; `nav.py` explains each step)
+**How it works** (once per camera frame, about 10-20 a second on the Jetson; `nav.py` explains each step)
 
 1. **Where am I.** vslam.py's tracker: ORB features on a 640x360 colour frame, put in 3D with the stereo depth,
    matched against recent keyframes (PnP + RANSAC), with the OAK's gyro predicting the rotation and its
-   accelerometer keeping gravity down.
+   accelerometer keeping gravity down. That's all it keeps of the past: where it is, not what it saw.
 2. **What's in the way.** Five times a second, a depth frame becomes points around the rover. Points at floor
    height are floor, points from 6 cm above the floor to the rover's height (30 cm) are obstacles, anything higher
-   (table tops) is passed under. The rays from the camera to them mark the space in between as free. All of it goes
-   into an occupancy grid (5 cm cells) that remembers what was seen and forgets what moved away. The camera's
-   height above the floor is measured from the depth (19-20 cm on the test drives).
-3. **Which way.** A* on that grid at 10 cm, with everything within the rover's radius (30 cm) of an obstacle off
-   limits and cells near obstacles dearer, so it keeps to the middle of a corridor. While mapping, places it hasn't
-   seen yet are allowed at a higher cost, so it can head for a goal beyond what it has mapped (*Settings →
-   navigation* can forbid that); on a fixed map they're off limits, so a gap in a wall drawn with holes isn't a
-   way out of the corridor and back in.
+   (table tops) is passed under. They go into a small grid (5 cm cells, 16 m across, `window`) that moves with the
+   rover. Every cell fades back to "unknown" (by 1/e every 10 s, `forget`), and the rays from the camera clear what
+   it sees has moved at once. So in view, it's what the camera sees now. Out of view (a wall beside it, a box it
+   has turned away from), it remembers for about 15 s, enough not to turn back into what it has just gone round.
+3. **Which way.** The straight line to the goal, if it passes at least 15 cm more than the rover's radius (30 cm)
+   from everything it sees (`straight_clear`). If not, A* at 10 cm finds a way round: within the rover's radius of
+   an obstacle is off limits, cells near obstacles cost a little more (so it keeps some room), and places it can't
+   see are allowed at a small extra cost (`unknown_cost`): it heads into them and looks when it gets there. It
+   checks every second, and at once when something is less than 1 m ahead. As soon as the straight line is clear
+   again it takes it.
 4. **Drive.** Pure pursuit: aim at a point 0.5 m along the path, turn on the spot when that's more than 50° off to
    one side. There are no wheel encoders: only the camera's pose closes the loop.
+
+**Tested** (on a Mac, not yet on the rover). In a simulation with a camera that sees only its 70°, 4 m cone, it
+drove straight on open floor; went round a single box, a 2 m wide box, a box just off the line and two boxes in a
+slalom, then back to the line; went through a 1 m gap in a wall and down a 1.2 m corridor in a straight line;
+coped with 0.3 s of command delay; and reached a goal 30 m away past a box. It always kept 0.46 m or more between
+its middle and anything (about 20 cm at its corners). With no memory at all (`forget=0`) it turned back into the
+2 m box after going half round it, over and over: that's why it remembers what's out of view for a while.
+Replayed on the 2-minute corridor recording, it tracked every frame (about 13 ms each) and always found a way to
+the goal. Fed that recording live through `NavLink` (the worker process, as `teleop_web.py` runs it), it went
+*ready* → *driving* (straight-line commands at the speed limit) → *arrived* 0.21 m from a goal 3 m ahead (there the
+recorded drive moved the camera, not its commands: a check of the plumbing, not of the steering).
 
 **Before the first run**
 
@@ -272,10 +245,10 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   last pose as before.
 - **Compass against drift.** The camera's heading is right from moment to moment but drifts over minutes; the
   board's BNO055 compass doesn't drift but is noisy and gets pulled off near steel and motors. So navigation learns
-  the angle between its map and magnetic north (a few steady seconds after it starts, or from a saved map), then
+  the angle between where it started facing and magnetic north (a few steady seconds after it starts), then
   turns its heading a little toward the compass's each frame (10 s to close a gap, `compass_tau`). A gap that
   grows faster than 3°/s is the compass being disturbed: it's ignored until it comes back (after a minute, north
-  is learnt again), and so is a gap over 30° (`compass_gate`). On a fixed map that just matched, the map wins.
+  is learnt again), and so is a gap over 30° (`compass_gate`).
   The panel shows *compass: ok (camera 2° off)*, *disturbed*, or *not calibrated (0/3)*: it's used only once the
   BNO055's magnetometer is calibrated **3/3**. In a replay with 0.2°/s of drift added it kept the heading within
   2° (11° without), and a 25° disturbance for 20 s moved it by less than 5°. `compass=False` in `OPTIONS` turns it
@@ -291,35 +264,24 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   toward its edges and the tracker doesn't undo that, so every turn looked 2-3% bigger than it was. Turning on the
   spot five times at a corridor crossing, it lost 8.5° of heading per turn and drew each wall as a fan, and the
   drive back came out 35° off the drive there; with the focal length 3% longer, 0.3-0.8° per turn, and the two
-  line up. **Maps saved before this were drawn with the old value: make them again.** Another camera or picture
-  size: record it turning on the spot a few times and replay that with `python nav.py REC.rrd --focal-scale 1.0`
-  (then 1.03, 1.06, ...): the right value draws each wall once.
+  line up. Another camera or picture size: record it turning on the spot a few times and replay that with
+  `python nav.py REC.rrd --focal-scale 1.0` (then 1.03, 1.06, ...) and compare the drawn walls in Rerun as it
+  turns: the right value keeps each wall in one place instead of smearing it into a fan.
 - **Driving straight.** It steers at the point `lookahead` (0.5 m) ahead of where it is on the path. (Before, that
   point was measured from the path's nearest corner and stood still while the rover drove up to it, so the
-  steering got sharper until the next plan, and the rover weaved even on a perfect map.) It keeps the path it's
-  on unless it has come 35 cm off it, a new one is clearly cheaper by A*'s cost (shorter, or further from
-  obstacles), or something now blocks it anywhere along it (`path_keep`), so a new plan every second doesn't shift
-  the line. Heading errors under 2° (`straight_tol`) aren't
-  steered at. In a simulation with a map that disagreed with itself by ±8-15 cm and ±2-3°, the rover went from
-  2-5 left/right swaps per metre to 0.1-0.8, and on a consistent map from 0.3 swaps per metre and 10 cm of
-  wander to none.
-- **Going round obstacles.** Where the rover drove while mapping counts as passable even close to walls (it fitted
-  there), but not near something the depth sees in front of it now: within the rover's margin (30 cm) of that, the
-  old track no longer counts, and anything not on a fixed map keeps its whole margin. When something is less than
-  1 m ahead it plans again at once (not at the next plan, a second later), and takes a way round as soon as it's
-  cheaper than squeezing past. (The previous version kept the old path when a box stood on the old track, stopped
-  in front of it and waited.) In a simulation dropping a 30 cm box on the corridor path 2 m ahead of the rover, at
-  six points along the drive, it went round and arrived every time, its side at least 9 cm from anything; the
-  previous version got stuck behind it in three of five.
+  steering got sharper until the next plan, and the rover weaved even with a perfect pose.) Going round something,
+  it keeps the way it's on unless it has come 35 cm off it, a new one is clearly cheaper by A*'s cost (shorter, or
+  further from obstacles), something now blocks it anywhere along it, or the straight line is clear again
+  (`path_keep`), so a new plan every second doesn't shift the line. Heading errors under 2° (`straight_tol`) aren't steered at.
 - **What's too close to see.** The OAK-D Lite's stereo measures nothing nearer than ~36 cm from the camera, and
   the floor right in front is below the picture: a foot it drives up to vanishes from the depth about a hand's
   width before the bumper reaches it. It used to take that for a clear way and push on, and each depth frame
-  erased the foot from the map too. Now what it saw clearly (5 cm beyond `depth_min`, in two depth frames running)
-  is remembered while it's too close to see, and counts in the check in front; it's forgotten once the camera
-  could see the place again and doesn't, or the rover stands there. The map's rays no longer clear what's known
-  to be an obstacle within that range. In a test approaching a 10 cm foot, the old code lost it at 37 cm and had
-  erased it from the map within a second of waiting in front of it; the new one stops and keeps it until it's
-  touching. Something that appears already that close (a foot stepped in front of it) is never seen at all:
+  erased the foot from what it had seen too. Now what it saw clearly (5 cm beyond `depth_min`, in two depth frames running)
+  is remembered while it's too close to see (or beside the rover, within 1.5 m), counts in the check in front and
+  stays in the grid however long ago it was seen; it's forgotten once the camera could see the place again and
+  doesn't, or the rover stands there. The rays no longer clear what's known to be an obstacle within that range.
+  In a test approaching a 10 cm foot, the old code lost it at 37 cm and had erased it within a second of waiting
+  in front of it; the new one stops and keeps it until it's touching. Something that appears already that close (a foot stepped in front of it) is never seen at all:
   turn on *depth close* (Settings → camera: extended disparity, down to ~20 cm; navigation then remembers less).
   Something removed while too close to see keeps it waiting: drive it back a little.
 - **The page keeps up on slow Wi-Fi.** The page's state used to go ten times a second whatever the link carried:
@@ -343,41 +305,29 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   navigation turns with at least `min_turn` in `OPTIONS` at the top of `nav.py`, but never more than the turn
   speed allows); if it turns too fast or still overshoots, lower the turn speed or the steering strength.
 
-**What it can't do (yet)**
+**What it can't do**
 
-- **No loop closure while mapping.** On a long first drive the map slowly drifts, so coming back after 50 m, the
-  walls of the first pass and the second may not line up exactly. (On a loaded map, the drift fixes above keep it
-  in line with the saved one, but the saved one is only as straight as the drive that made it.)
-- **Recognising a place needs the same view.** It matches what the camera sees, so a corridor driven one way only
-  can't be recognised when the rover faces the other way, and a room that has changed a lot (furniture moved,
-  lights off) may not be recognised. Use *📍 at the start* then.
-- **Blind spots.** The OAK-D Lite sees depth from about 35 cm, and the floor from about 0.5 m in front. Something low
-  that appears right in front (a foot, a cable) can be missed; things seen from further away stay in the map.
-  Glass, mirrors, black or very thin things give no depth.
-- **Not yet run on the rover.** Tested on a Mac: offline on the corridor recording, and live through
-  `teleop_web.py` with a software camera replaying that recording in real time and a simulated board. Tracking
-  took 10-18 ms a frame there; the Jetson's CPU is slower, which is why it tracks the newest frame and drops the
-  rest. The panel shows the ms per frame.
+- **No memory of places.** It doesn't learn the room: send it somewhere it went before and it plans as if it
+  were the first time. A dead end it can't see the end of (a U-shaped corner) it drives into, sees, and backs
+  out of; something it saw more than ~15 s ago and can't see now isn't avoided until it sees it again.
+- **Position drifts slowly.** Without a map to check against, the camera's position drifts a little with
+  distance (much less with the compass for heading). Over a few metres this doesn't matter; after 50 m, a goal
+  or "back to start" may be off by a metre or so.
+- **Blind spots.** The OAK-D Lite sees depth from about 35 cm, and the floor from about 0.5 m in front. Something
+  low that appears right in front (a foot, a cable) can be missed. Glass, mirrors, black or very thin things give
+  no depth.
 
-**Try it on a recording.** `nav.py` replays a drive through the same code, then plans a way back to the start and
-simulates driving it:
+**Try it on a recording.** `nav.py` replays a drive through the same code and, at every frame, plans the way to
+a goal from wherever the rover was, so you can see when it would go straight and when round:
 
 ```
-python nav.py ~/Downloads/teleop_20261209_205214.rrd            # opens Rerun: map, path, simulated drive
-python nav.py FILE.rrd --goal 5 -20                              # plan to this point instead (m, map frame)
-python nav.py FILE.rrd --map FILE_navmap.npz --goal 5 -20        # re-plan on the saved map, no replay
-python nav.py FILE.rrd --save-map corridor                       # ...and keep it for the Navigate panel
-python nav.py FILE.rrd --locate FILE_navmap.npz --start 55       # replay from 55 s on the saved map: how fast
-                                                                 # it finds itself, and how far off it is
+python nav.py ~/Downloads/teleop_20261209_205214.rrd            # opens Rerun: what it sees, the way it would take
+python nav.py FILE.rrd --goal 8 -2                               # the goal: 8 m ahead of the start, 2 m right
+python nav.py FILE.rrd --no-viewer                               # just print it, and write FILE_nav.png
 ```
 
-It writes `FILE_nav.png` (the map from above with the path) and `FILE_navmap.npz` (the map, which loads like one
-saved on the rover). On the 2-minute
-corridor drive (about 75 m with two turns) it tracked every frame at 10 per second, measured the camera at 19 cm
-above the floor, and planned the 70 m way back through the corridor in 50 ms. With a box dropped into the
-corridor the path went round it. Replayed on its own saved map from 15, 55 and 100 s in (at a different frame rate,
-so not the same pictures), it found itself in 0.4-0.7 s and stayed within 5 cm of the first drive (18 cm at worst,
-2.4° in heading); the office drive replayed on the corridor map never claimed to be there.
+It prints how often the way was straight, and writes `FILE_nav.rrd` (to look at in Rerun) and `FILE_nav.png`
+(the last frame).
 
 ## Setup (once, on the Jetson)
 

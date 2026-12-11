@@ -235,13 +235,13 @@ class MockLink {
         ack(true);
         break;
       }
-      case 'nav': { // a pretend Jetson's navigation: starts mapping after a moment; goals "drive" at 0.4 m/s
+      case 'nav': { // a pretend Jetson's navigation: ready after a moment; goals "drive" at 0.4 m/s
         const j = this.jet || (this.jet = { rec: false, pend: false, t0: 0 });
         const v = m.v || 'toggle';
         if (v === 'stop' || (v === 'toggle' && j.nav)) j.nav = null;
-        else if (v === 'start' || v === 'toggle') { j.nav = 'starting'; setTimeout(() => { if (j.nav === 'starting') j.nav = 'mapping'; }, 1500); }
+        else if (v === 'start' || v === 'toggle') { j.nav = 'starting'; setTimeout(() => { if (j.nav === 'starting') j.nav = 'ready'; }, 1500); }
         else if (!j.nav) { ack(false, 'navigation is off'); break; }
-        else if (v === 'clear') j.nav = 'mapping';
+        else if (v === 'clear') j.nav = 'ready';
         else if (v === 'home' || v === 'goto') Object.assign(j, { nav: 'driving', d: v === 'home' ? 6 : Math.hypot(m.x || 0, m.y || 0), navT: performance.now() });
         ack(true);
         break;
@@ -679,14 +679,13 @@ function renderNavChip(h) {
   if (n) navSeen = true;
   b.hidden = !navSeen;  // only once a Jetson that navigates has reported in
   if (b.hidden) return;
-  const TEXT = { off: 'off', starting: 'starting…', mapping: 'mapping', planning: 'planning…', driving: 'driving',
-    blocked: 'blocked', lost: 'lost: stopped', waiting: 'arm to go', arrived: 'arrived',
-    locating: 'finding itself on the map' };
+  const TEXT = { off: 'off', starting: 'starting…', ready: 'ready', planning: 'planning…', driving: 'driving',
+    blocked: 'blocked', lost: 'lost: stopped', waiting: 'arm to go', arrived: 'arrived' };
   let state, sub;
   if (!h) [state, sub] = ['gone', 'not responding'];
   else {
     const st = n.st || 'off';
-    state = st === 'off' ? 'off' : st === 'driving' ? 'go' : ['blocked', 'lost', 'waiting', 'locating'].includes(st) ? 'warn' : 'map';
+    state = st === 'off' ? 'off' : st === 'driving' ? 'go' : ['blocked', 'lost', 'waiting'].includes(st) ? 'warn' : 'map';
     sub = TEXT[st] || st;
     if (st === 'driving' && n.d != null) sub = `driving · ${n.d.toFixed(1)} m to go`;
     if (n.why && ['blocked', 'lost'].includes(st)) sub = n.why;
@@ -1679,7 +1678,7 @@ function frame(t, rover)
 end
 `,
     'Jetson navigation buttons': `-- Buttons on the Lights page for the Jetson's navigation (teleop_web.py + nav.py),
--- and the front strip showing what it's doing: blue while mapping, green while driving, amber when stuck.
+-- and the front strip showing what it's doing: blue while ready, green while driving, amber when stuck.
 ui.button("nav", "Navigation on / off")
 ui.button("home", "Drive back to the start")
 ui.button("fwd", "Go 2 m ahead")
@@ -1693,7 +1692,7 @@ function frame(t, rover)
 
   local st = host.nav()           -- nil: no Jetson
   local r, g, b = 0, 0, 0
-  if st == "mapping" or st == "planning" or st == "arrived" then r, g, b = 0, 60, 255
+  if st == "ready" or st == "planning" or st == "arrived" then r, g, b = 0, 60, 255
   elseif st == "driving" then r, g, b = 0, 255, 80
   elseif st == "blocked" or st == "lost" or st == "waiting" then
     if t % 0.6 < 0.3 then r, g, b = 255, 140, 0 end

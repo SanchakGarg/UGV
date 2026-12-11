@@ -69,19 +69,18 @@
       <div class="navmap" id="navWrap">
         <canvas id="navCanvas"></canvas>
         <div id="navEmpty" class="feed-empty nav-empty"><span>🗺️</span><b id="navEmptyMsg">navigation is off</b>
-          <small id="navEmptySub">start it to map as the rover moves, then tap the map to send it somewhere</small></div>
+          <small id="navEmptySub">start it, then tap where the rover should go</small></div>
         <div class="nav-zoom">
           <button id="navZoomIn" class="btn small" title="zoom in">＋</button>
           <button id="navZoomOut" class="btn small" title="zoom out">－</button>
           <button id="navFollow" class="btn small on" title="keep the rover in the middle">◎</button>
         </div>
-        <div class="nav-legend dim"><i class="lg-free"></i>floor <i class="lg-occ"></i>obstacle <i class="lg-new"></i>new (fixed map) <i class="lg-margin"></i>too close
+        <div class="nav-legend dim"><i class="lg-free"></i>floor <i class="lg-occ"></i>obstacle <i class="lg-margin"></i>too close
           <i class="lg-path"></i>path <i class="lg-trail"></i>driven</div>
       </div>
       <div class="row"><span class="k">doing</span><span id="navWhat" class="v ellip"></span></div>
       <div class="row"><span class="k">tracking</span><span id="navTrack" class="v"></span></div>
       <div class="row"><span class="k">goal</span><span id="navGoal" class="v"></span></div>
-      <div class="row"><span class="k">map</span><span id="navMapName" class="v ellip"></span></div>
       <div class="buttons">
         <button id="btnNav" class="btn green">🧭 start navigation <kbd>n</kbd></button>
         <button id="btnNavHome" class="btn">🏠 back to start <kbd>h</kbd></button>
@@ -93,13 +92,6 @@
         <label><input id="navLeft" type="number" step="0.5" value="0" min="-50" max="50"> m left</label>
         <button class="btn green" type="submit">▶ go</button>
       </form>
-      <div class="buttons nav-maps">
-        <select id="navMapSel" title="maps saved on the Jetson"><option value="">no saved maps</option></select>
-        <button id="btnMapLoad" class="btn" title="start navigation on this map">📂 load</button>
-        <button id="btnMapSave" class="btn" title="keep this map on the Jetson to load later">💾 save map</button>
-        <button id="btnMapFix" class="btn" title="stop changing the map: only find the rover on it (obstacles that aren't on it are still avoided)">🔒 fix map</button>
-        <button id="btnMapHere" class="btn hidden" title="the rover is where this map started, facing the same way">📍 at the start</button>
-      </div>
     </section>
 
     <div class="pair">
@@ -224,7 +216,6 @@
           <small data-show="nav_turn"></small></span></label>
         <small class="dim shint">how hard it turns back toward its path: higher turns harder but overshoots (zigzags,
           swings past a turn); lower is smoother, but too low and the rover won't turn at all. 0.5 to start.</small>
-        <label class="check"><input name="nav_explore" type="checkbox"> may plan through places it hasn't seen yet</label>
         <div class="sgroup">🚀 when it starts</div>
         <label class="check"><input name="cam_on" type="checkbox"> camera on</label>
         <label class="check"><input name="record" type="checkbox"> start recording straight away</label>

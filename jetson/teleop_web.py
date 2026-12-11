@@ -16,9 +16,9 @@ too much makes it brown out and crash):
 A slow browser skips ahead to the next keyframe instead of queueing, and the recording runs on its own thread:
 neither can hold up the other or driving.
 
-Navigation (`n`, or the Nav button on the rover's own page): nav.py runs visual SLAM on a small extra camera stream
-plus depth and the OAK's IMU, maps obstacles, plans a path to the point you tap on the map, and drives there. See
-nav.py and README.md.
+Navigation (`n`, or the Nav button on the rover's own page): nav.py tracks where the rover is with visual SLAM on a
+small extra camera stream plus depth and the OAK's IMU, and drives in a line to the point you tap, going round what
+the camera sees in the way. It keeps no map. See nav.py and README.md.
 
 A recording (`r`) holds, on one wall-clock timeline "time":
   camera/rgb      H.264 video, 2K (2560x1440) by default (rr.VideoStream)
@@ -216,7 +216,6 @@ EDITABLE = {
     "record": bool,
     "no_camera": bool,
     "out": _folder,
-    "nav_explore": bool,
     "nav_turn": _num(float, 0.1, 1.5),
 }
 
@@ -1004,8 +1003,6 @@ class Drive:
         if s.get("cmd"):
             w("nav/cmd", rr.Scalars(s["cmd"]), now)                    # throttle, turn (x > 0 turns right)
         w("nav/tracking", rr.Scalars([float(s.get("inl") or 0), float(s.get("ms") or 0)]), now)
-        if s.get("corr"):  # last drift fix (cm, deg) and what's still being worked in (cm, deg)
-            w("nav/corr", rr.Scalars([float(v) for v in s["corr"]]), now)
         if s.get("goal"):
             w("nav/goal", rr.Scalars(s["goal"]), now)
         status = {k: v for k, v in s.items() if k != "trail"}
@@ -1024,7 +1021,6 @@ class App:
         rover.on_message = self.from_board
         self.settings_seq = 0  # bumped on every change, so pages know to refresh their settings form
         self.sys = SysStats(args.out)
-        self.maps_seq = 0      # bumped when a map is saved, so pages refresh their list
 
     # ---- what every browser sees
 
@@ -1069,7 +1065,6 @@ class App:
                     "depth": self.cam.depth_frames if rec.active and self.cam.depth_path == rec.path else 0},
             "clients": len(self.sockets),
             "sys": self.sys.get(),
-            "maps_seq": self.maps_seq + self.nav.maps_seq,
             "settings": {"v": {k: getattr(self.a, k) for k in EDITABLE}, "seq": self.settings_seq,
                          "file": self.a.settings, "max_fps": max_fps(self.a.record_size),
                          "rec_sizes": REC_SIZES, "depth_presets": DEPTH_PRESETS},
@@ -1209,8 +1204,8 @@ class App:
             self.rover.send({"t": "hello", "stream": self.a.tel_hz})
         if "out" in changed:
             self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
-        if "nav_explore" in changed or "nav_turn" in changed:
-            self.nav.set_options(explore=self.a.nav_explore, k_turn=self.a.nav_turn)
+        if "nav_turn" in changed:
+            self.nav.set_options(k_turn=self.a.nav_turn)
         if "depth_close" in changed:  # the stereo sees nearer: less of what's in front has to be remembered
             self.nav.set_options(depth_min=0.25 if self.a.depth_close else 0.40)
         self.settings_seq += 1
@@ -1271,9 +1266,6 @@ class App:
             if op in ("start", "toggle") and not self.nav.active and not self.cam.enabled:
                 self.log("Navigation needs the camera: turn it on first", "w")
                 return
-            if op == "load" and not self.nav.active and not self.cam.enabled:
-                self.log("Navigation needs the camera: turn it on first", "w")
-                return
             if op == "goal" and isinstance(v, dict):
                 try:
                     self.nav.command("goal", x=float(v["x"]), y=float(v["y"]))
@@ -1288,21 +1280,7 @@ class App:
                     self.log("Navigation: goals are limited to 50 m away", "w")
                     return
                 self.nav.command("goto", x=x, y=y)
-            elif op in ("load", "save") and isinstance(v, dict):
-                name = N.map_name(v.get("name"))
-                if op == "load":
-                    # only a file that's on the list (from any of the folders searched), never any path at all
-                    found = {m["path"]: m for m in self.find_maps()}
-                    path = v.get("path") if v.get("path") in found else N.map_path(self.a.maps, name)
-                    if path not in found:
-                        self.log(f"No saved map called {name}", "w")
-                        return
-                    self.nav.command(op, name=found[path]["name"], path=path, fixed=bool(v.get("fixed", True)))
-                else:
-                    self.nav.command(op, name=name)
-            elif op == "fix" and isinstance(v, dict):
-                self.nav.command("fix", on=bool(v.get("on", True)))
-            elif op in ("start", "stop", "toggle", "home", "clear", "here"):
+            elif op in ("start", "stop", "toggle", "home", "clear"):
                 self.nav.command(op)
             self.cam.wake.set()
         elif k == "camera":
@@ -1455,16 +1433,8 @@ class App:
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"',
                                                "Content-Type": "application/octet-stream"})
 
-    def find_maps(self):
-        return N.find_maps(self.a.maps, [self.a.out])
-
-    async def api_maps(self, request):
-        """Saved navigation maps, newest first."""
-        return web.json_response({"maps": self.find_maps(), "dir": os.path.realpath(os.path.expanduser(self.a.maps)),
-                                  "loaded": self.nav.status.get("map_name")})
-
     async def navmap(self, request):
-        """The navigation map as a picture; X-Nav-Map says where it sits in the map frame."""
+        """What navigation has seen lately, as a picture; X-Nav-Map says where it sits (m, from where it started)."""
         png, meta = self.nav.map_png, self.nav.map_meta
         if png is None or meta is None:
             raise web.HTTPNotFound()
@@ -1513,9 +1483,6 @@ def main() -> None:
                          "(autofocus, can hunt and blur), or a lens position 0-255 (bigger = closer)")
     ap.add_argument("--cam-xyz", type=float, nargs=3, default=[0.15, 0.0, 0.10], metavar=("X", "Y", "Z"),
                     help="camera position on the rover, m (x forward, y left, z up), for the 3D view and navigation")
-    ap.add_argument("--nav-explore", action=argparse.BooleanOptionalAction, default=True,
-                    help="navigation may plan through places it hasn't seen yet (default on; --no-nav-explore keeps "
-                         "it on floor it has seen)")
     ap.add_argument("--nav-turn", type=float, default=N.OPTIONS["k_turn"],
                     help=f"navigation's steering strength: turn command per radian off course (default "
                          f"{N.OPTIONS['k_turn']}; higher turns harder but overshoots, lower may not turn at all)")
@@ -1525,7 +1492,6 @@ def main() -> None:
     ap.add_argument("--max-exposure", type=float, default=8,
                     help="longest exposure the cameras may use, ms (default 8: less motion blur when turning, more "
                          "noise in the dark; 0 = no limit)")
-    ap.add_argument("--maps", default=N.MAPS_DIR, help=f"folder for saved navigation maps (default {N.MAPS_DIR})")
     ap.add_argument("--settings", default=SETTINGS,
                     help="settings file: what the page saves, used as the defaults here (default: settings.json "
                          "next to this script). A flag given on the command line still wins.")
@@ -1551,9 +1517,8 @@ def main() -> None:
     drive = Drive(args, rover, rec, log)
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
-    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore, "k_turn": args.nav_turn,
-                                        "turn_speed": args.turn_speed,
-                                        "depth_min": 0.25 if args.depth_close else 0.40}, maps=args.maps)
+    nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "k_turn": args.nav_turn, "turn_speed": args.turn_speed,
+                                        "depth_min": 0.25 if args.depth_close else 0.40})
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
@@ -1587,7 +1552,6 @@ def main() -> None:
     app.router.add_get("/live", app_state.live_ws)
     app.router.add_get("/api/recordings", app_state.api_recordings)
     app.router.add_get("/api/navmap.png", app_state.navmap)
-    app.router.add_get("/api/maps", app_state.api_maps)
     app.router.add_get("/recordings/{name}", app_state.download)
     app.router.add_static("/static/", WEB)
     app.on_startup.append(on_startup)

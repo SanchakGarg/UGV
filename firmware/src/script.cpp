@@ -256,7 +256,7 @@ static int l_hostOnline(lua_State* L) {
   return 1;
 }
 
-// host.nav() -> state ("off", "starting", "mapping", "planning", "driving", "blocked", "lost", "waiting",
+// host.nav() -> state ("off", "starting", "ready", "planning", "driving", "blocked", "lost", "waiting",
 // "arrived"), metres to the goal (or nil); nil when no Jetson
 static int l_hostNav(lua_State* L) {
   comms::HostSnap h = comms::hostSnap();

@@ -587,7 +587,6 @@ function fillSettings() {
   form.focus_lens.disabled = form.focus_mode.value !== "manual";
   for (const k of ["depth_fps", "fps", "bitrate", "speed", "turn_speed", "rate", "client_timeout", "tel_hz", "out", "nav_turn", "max_exposure", "nav_fps"])
     form[k].value = v[k];
-  form.nav_explore.checked = v.nav_explore;
   form.cam_on.checked = !v.no_camera;
   form.record.checked = v.record;
   formSeq = s.seq;
@@ -605,7 +604,7 @@ function readSettings() {
     focus: form.focus_mode.value === "manual" ? num("focus_lens") : form.focus_mode.value, speed: num("speed"), turn_speed: num("turn_speed"), rate: num("rate"),
     client_timeout: num("client_timeout"), tel_hz: num("tel_hz"),
     no_camera: !form.cam_on.checked, record: form.record.checked, out: form.out.value,
-    nav_explore: form.nav_explore.checked, nav_turn: num("nav_turn"), max_exposure: num("max_exposure"), nav_fps: num("nav_fps"),
+    nav_turn: num("nav_turn"), max_exposure: num("max_exposure"), nav_fps: num("nav_fps"),
   };
 }
 
@@ -660,11 +659,12 @@ function settingsSaved(m) {
 
 // ------------------------------------------------------------------ navigation
 
-// nav.py's map, drawn from above with north (+y) up. The picture of the grid comes from /api/navmap.png when it
-// changes (about once a second); the rover, its path and the goal are drawn on top from the state, 10 times a second.
+// What nav.py has seen lately, drawn from above with +y (left of where it started) up. It keeps no map: what the
+// camera saw fades within seconds. The picture comes from /api/navmap.png when it changes (about once a second);
+// the rover, its path and the goal are drawn on top from the state, 10 times a second.
 // Tap to send the rover there; drag to look around; the wheel or the buttons zoom.
 const NAV_TEXT = {
-  off: ["off", "grey"], starting: ["starting…", "yellow"], locating: ["locating…", "yellow"], mapping: ["mapping", "cyan"], planning: ["planning", "cyan"],
+  off: ["off", "grey"], starting: ["starting…", "yellow"], ready: ["ready", "cyan"], planning: ["planning", "cyan"],
   driving: ["driving", "green"], blocked: ["blocked", "yellow"], lost: ["lost", "red"], waiting: ["waiting", "yellow"],
   arrived: ["arrived", "green"],
 };
@@ -696,16 +696,16 @@ function renderNav() {
   const on = !!n.on;
   $("btnNav").innerHTML = on ? "⏹ stop navigation <kbd>n</kbd>" : "🧭 start navigation <kbd>n</kbd>";
   $("btnNav").className = `btn ${on ? "navon" : "green"}`;
-  $("btnNavHome").disabled = !on || !n.home || n.located === false;
+  $("btnNavHome").disabled = !on || !n.home;
   $("btnNavCancel").disabled = !on || !n.goal;
   const what = {
-    off: "off · start a new map, or load a saved one below",
+    off: "off · start it, then tap where the rover should go",
     starting: n.why || "waiting for the camera",
-    mapping: n.why || "mapping as it moves · tap the map to send the rover there",
-    planning: "finding a way", driving: st.drive.auto ? "driving itself to the goal" : "driving to the goal",
+    ready: n.why || "ready · tap the map to send the rover there",
+    planning: "finding a way", driving: (st.drive.auto ? "driving itself to the goal" : "driving to the goal") +
+      (n.path ? (n.straight ? " · straight line" : " · going round something") : ""),
     blocked: n.why || "blocked", lost: n.why || "lost", waiting: n.why || "waiting",
-    arrived: "arrived · tap the map for the next goal",
-    locating: n.why || "finding itself on the map",
+    arrived: `arrived${n.why ? ` (${n.why})` : ""} · tap the map for the next goal`,
   }[n.st] || n.why || n.st;
   const note = nav.note && Date.now() - nav.note[1] < 4000 ? nav.note[0] : null;
   $("navWhat").textContent = note || what;
@@ -727,13 +727,12 @@ function renderNav() {
   $("navGoal").innerHTML = (n.goal
     ? `(${n.goal[0].toFixed(1)}, ${n.goal[1].toFixed(1)}) m${n.d != null ? ` · <b>${n.d.toFixed(1)} m</b> to go` : ""}`
     : '<span class="dim">none: tap the map, or "go" below</span>') + lim;
-  renderMaps(n, on);
   if (n.img != null && n.img !== nav.v && !nav.loading) loadNavMap(n.img);
   if (!on && n.img == null) { nav.img = null; nav.meta = null; nav.v = null; }
   $("navEmpty").classList.toggle("hidden", !!(nav.img || (on && n.pose)));
-  $("navEmptyMsg").textContent = on ? "waiting for the first map…" : "navigation is off";
+  $("navEmptyMsg").textContent = on ? "waiting for the camera…" : "navigation is off";
   $("navEmptySub").textContent = on ? (n.why || "the camera is starting") :
-    "start it to map as the rover moves, then tap the map to send it somewhere";
+    "start it, then tap where the rover should go: it drives in a line there, round what it sees in the way";
   drawNav();
 }
 
@@ -781,7 +780,7 @@ function drawNav() {
     g.strokeStyle = "#fff"; g.lineWidth = 2 * dpr; g.stroke();
   };
   line(n.trail, "rgba(230,60,50,.85)", 2);
-  line(n.path, "#3caaff", 3, [6, 4]);
+  line(n.path, "#3caaff", 3, n.straight ? null : [6, 4]);  // solid: the straight line; dashed: a way round
   dot(n.home, "#3cdc5a", 5);
   dot(n.goal, "#3caaff", 7);
   if (n.pose) { // the rover: its footprint (36 x 25 cm) and heading
@@ -843,11 +842,6 @@ navCanvas.addEventListener("pointerup", (e) => {
   const d = nav.drag;
   nav.drag = null;
   if (!d || d.moved || !st || !st.nav || !st.nav.on) return;
-  if (st.nav.located === false) {
-    nav.note = ["not on the map yet: let it look around somewhere it has been, or press 📍 at the start", Date.now()];
-    renderNav();
-    return;
-  }
   const r = navCanvas.getBoundingClientRect();
   const [x, y] = navPxToWorld(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
   cmd("nav", { op: "goal", x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
@@ -857,75 +851,12 @@ window.addEventListener("resize", drawNav);
 $("btnNav").onclick = () => cmd("nav", "toggle");
 $("btnNavHome").onclick = () => cmd("nav", "home");
 
-// ---- saved maps
-const maps = { seq: null, list: [], busy: false };
-function fmtAgo(t) {
-  const s = Date.now() / 1000 - t;
-  if (s < 90) return "just now";
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-  return new Date(t * 1000).toLocaleDateString();
-}
-async function loadMapList() {
-  maps.busy = true;
-  try {
-    const r = await fetch("/api/maps", { cache: "no-store" });
-    const j = await r.json();
-    maps.list = j.maps || [];
-    const sel = $("navMapSel"), keep = sel.value;
-    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    sel.innerHTML = maps.list.length
-      ? maps.list.map((m) => `<option value="${esc(m.path)}">${esc(m.name)} · ${(m.size / 1e6).toFixed(1)} MB · ` +
-          `${fmtAgo(m.saved)}${m.dir ? ` · in ${esc(m.dir)}` : ""}</option>`).join("")
-      : `<option value="">no saved maps (looked in ${esc(j.dir || "~/ugv_maps")})</option>`;
-    sel.title = `maps saved in ${j.dir || "~/ugv_maps"}` + (maps.list.some((m) => m.dir) ? ", and others found elsewhere" : "");
-    if (keep && maps.list.some((m) => m.path === keep)) sel.value = keep;
-  } catch (e) { /* next state tries again */ maps.seq = null; }
-  maps.busy = false;
-}
-function renderMaps(n, on) {
-  if (st.maps_seq !== maps.seq && !maps.busy) { maps.seq = st.maps_seq; loadMapList(); }
-  const name = n.map_name;
-  const corrTxt = n.corr ? ` (last ${n.corr[0].toFixed(0)} cm, ${n.corr[1].toFixed(1)}°)` : "";
-  const fixAge = n.fix_age == null ? "" : n.fix_age < 2 ? '<span class="ok">● on the map</span> · '
-    : `<span class="warn">● no match with the map for ${Math.round(n.fix_age)} s (off the mapped part?)</span> · `;
-  $("navMapName").innerHTML = !on ? '<span class="dim">load a saved one, or start a new one</span>'
-    : `${name ? `<b>${name}</b>` : "new map"}${n.fixed ? " 🔒" : ""} · ` + (n.located === false
-      ? '<span class="warn">finding where it is on it…</span>'
-      : n.fixed ? `${fixAge}<span class="dim">fixed: only finds itself on it · ${n.fixes} drift fixes${corrTxt}</span>`
-      : `<span class="dim">${n.fixes ? `${n.fixes} drift fixes${corrTxt} · ` : ""}${n.saved
-        ? `saved ${fmtAgo(n.saved)}, press 💾 again to keep what's new` : "not saved until you press 💾"}</span>`);
-  $("btnMapFix").innerHTML = n.fixed ? "🔓 map again" : "🔒 fix map";
-  $("btnMapFix").disabled = !on || !n.map;
-  $("btnMapLoad").disabled = !maps.list.length;
-  $("btnMapSave").disabled = !on || n.located === false;
-  $("btnMapHere").classList.toggle("hidden", !(on && n.located === false));
-}
-$("btnMapLoad").onclick = () => {
-  const path = $("navMapSel").value;
-  const m = maps.list.find((x) => x.path === path);
-  if (!m) return;
-  const name = m.name;
-  if (st.nav && st.nav.on && !confirm(`Load "${name}"? The map it has now is kept only if you saved it.`)) return;
-  cmd("nav", { op: "load", name, path });
-};
-$("btnMapSave").onclick = () => {
-  const n = st.nav || {};
-  const d = new Date(), p = (v) => String(v).padStart(2, "0");
-  const def = n.map_name && n.map_name !== "last-session" ? n.map_name
-    : `map-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
-  const name = prompt("Save the map as (letters, digits, - and _):", def);
-  if (name) cmd("nav", { op: "save", name });
-};
-$("btnMapHere").onclick = () => cmd("nav", "here");
-$("btnMapFix").onclick = () => cmd("nav", { op: "fix", on: !(st.nav && st.nav.fixed) });
 $("navGotoForm").onsubmit = (e) => {
   e.preventDefault();
   const x = parseFloat($("navAhead").value) || 0, y = parseFloat($("navLeft").value) || 0;
   if (!x && !y) return;
   const n = st.nav || {};
   if (!n.on) { nav.note = ["start navigation first", Date.now()]; renderNav(); return; }
-  if (n.located === false) { nav.note = ["not on the map yet", Date.now()]; renderNav(); return; }
   cmd("nav", { op: "goto", x, y });
 };
 $("btnNavCancel").onclick = () => cmd("nav", "clear");
