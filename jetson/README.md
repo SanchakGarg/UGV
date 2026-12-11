@@ -211,7 +211,7 @@ A map can be kept and used again, so the rover doesn't have to explore a place e
   It's the only way for maps without keyframes (made before this version); saving such a map again adds them.
 - **While it drives on a saved map** it keeps checking against the keyframes (*drift fixes* in the panel, with
   the size of the last one), so the walls line up with the saved ones. A fix isn't applied in one go: the pose
-  glides there (at most 4°/s and 15 cm/s, `fix_rate_yaw` / `fix_rate_pos`), so the rover doesn't swerve after
+  glides there (at most 8°/s and 30 cm/s, `fix_rate_yaw` / `fix_rate_pos`), so the rover doesn't swerve after
   it. The looks of the last 4 s (`fix_window`) are combined: if they lie on a steady line (drift), it follows
   the line; if they jump about (a place mapped twice, a little apart, so the map disagrees with itself) it uses
   their average and drives straight between them instead of zigzagging from one to the other. A recording made
@@ -223,7 +223,8 @@ A map can be kept and used again, so the rover doesn't have to explore a place e
     accepts) it searches the whole map and jumps back once two looks agree (*back on the map* in the Log). The map
     row shows *● on the map*, or how long since the last match;
   - obstacles that aren't on the map (a person, a box) are still seen by the depth, shown **orange**, and planned
-    around; once they're gone they fade from the map within 15-30 s. Walls of the map stay whatever the depth says;
+    around with the rover's whole margin, even where it drove when mapping; once they're gone they fade from the
+    map within 15-30 s. Walls of the map stay whatever the depth says;
   - *💾 save* writes the map as it was fixed (no passing obstacles, no new keyframes).
 
   *🔓 map again* goes back to mapping (to add a room, say), and *🔒* again fixes the bigger map. In a test replaying
@@ -245,7 +246,7 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
    (table tops) is passed under. The rays from the camera to them mark the space in between as free. All of it goes
    into an occupancy grid (5 cm cells) that remembers what was seen and forgets what moved away. The camera's
    height above the floor is measured from the depth (19-20 cm on the test drives).
-3. **Which way.** A* on that grid at 10 cm, with everything within the rover's radius (24 cm) of an obstacle off
+3. **Which way.** A* on that grid at 10 cm, with everything within the rover's radius (30 cm) of an obstacle off
    limits and cells near obstacles dearer, so it keeps to the middle of a corridor. Places it hasn't seen yet are
    allowed at a higher cost, so it can head for a goal beyond what it has mapped (*Settings → navigation* can
    forbid that).
@@ -288,11 +289,20 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
 - **Driving straight.** It steers at the point `lookahead` (0.5 m) ahead of where it is on the path. (Before, that
   point was measured from the path's nearest corner and stood still while the rover drove up to it, so the
   steering got sharper until the next plan, and the rover weaved even on a perfect map.) It keeps the path it's
-  on unless it has come 35 cm off it, a new one is clearly shorter, or something now blocks it anywhere along it
-  (`path_keep`), so a new plan every second doesn't shift the line. Heading errors under 2° (`straight_tol`) aren't
+  on unless it has come 35 cm off it, a new one is clearly cheaper by A*'s cost (shorter, or further from
+  obstacles), or something now blocks it anywhere along it (`path_keep`), so a new plan every second doesn't shift
+  the line. Heading errors under 2° (`straight_tol`) aren't
   steered at. In a simulation with a map that disagreed with itself by ±8-15 cm and ±2-3°, the rover went from
   2-5 left/right swaps per metre to 0.1-0.8, and on a consistent map from 0.3 swaps per metre and 10 cm of
   wander to none.
+- **Going round obstacles.** Where the rover drove while mapping counts as passable even close to walls (it fitted
+  there), but not near something the depth sees in front of it now: within the rover's margin (30 cm) of that, the
+  old track no longer counts, and anything not on a fixed map keeps its whole margin. When something is less than
+  1 m ahead it plans again at once (not at the next plan, a second later), and takes a way round as soon as it's
+  cheaper than squeezing past. (The previous version kept the old path when a box stood on the old track, stopped
+  in front of it and waited.) In a simulation dropping a 30 cm box on the corridor path 2 m ahead of the rover, at
+  six points along the drive, it went round and arrived every time, its side at least 9 cm from anything; the
+  previous version got stuck behind it in three of five.
 - **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
   depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
   up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the

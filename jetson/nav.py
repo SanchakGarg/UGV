@@ -63,8 +63,8 @@ OPTIONS = dict(
     straight_tol=2.0,    # degrees: heading errors smaller than this aren't steered at while driving (noise, and the
                          # skid-steer scrub, would make every tiny correction a wiggle)
     path_keep=True,      # keep following the current path unless a new one is clearly better (or this one is blocked)
-    fix_rate_yaw=4.0,    # deg/s: a drift fix from the map is worked in at most this fast...
-    fix_rate_pos=0.15,   # m/s: ...and this, so the pose glides instead of jumping (which made the rover weave)
+    fix_rate_yaw=8.0,    # deg/s: a drift fix from the map is worked in at most this fast...
+    fix_rate_pos=0.30,   # m/s: ...and this, so the pose glides instead of jumping (which made the rover weave)
     fix_window=4.0,      # s: drift fixes are averaged over this long (where the map disagrees with itself, looks
                          # alternate between two answers: the average is in between, and the rover drives straight)
     goal_tol=0.25,       # arrived when this close
@@ -161,6 +161,27 @@ class Grid:
         ii, jj = ii[m], jj[m]
         self.been[ii, jj] = True
         self.L[ii, jj] = np.minimum(self.L[ii, jj], FREE - 0.5)
+
+    def unbeen(self, xy, radius):
+        """Something is really there, seen just now: around these points (and `radius`, the rover's margin), where
+        the rover once drove no longer counts as passable."""
+        if not len(xy) or self.x0 is None:
+            return
+        r = self.res
+        n = int(math.ceil(radius / r))
+        j = np.floor((xy[:, 0] - self.x0) / r).astype(int)
+        i = np.floor((xy[:, 1] - self.y0) / r).astype(int)
+        H, W = self.been.shape
+        i0, i1 = max(0, i.min() - n), min(H, i.max() + n + 1)
+        j0, j1 = max(0, j.min() - n), min(W, j.max() + n + 1)
+        if i0 >= i1 or j0 >= j1:
+            return
+        import cv2
+        m = np.zeros((i1 - i0, j1 - j0), np.uint8)
+        ok = (i >= i0) & (i < i1) & (j >= j0) & (j < j1)
+        m[i[ok] - i0, j[ok] - j0] = 1
+        disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))
+        self.been[i0:i1, j0:j1] &= ~cv2.dilate(m, disk).astype(bool)
 
     def flat(self, xy):
         j = np.floor((xy[:, 0] - self.x0) / self.res).astype(np.int64)
@@ -305,6 +326,14 @@ class Planner:
         # depth check in front), but dearer then, so clean floor is preferred.
         been = grid.been[:H * f, :W * f].reshape(H, f, W, f).any(axis=(1, 3))
         cost[been] = np.where(occ[been], 8.0, np.minimum(cost[been], 4.0))
+        if grid.base is not None and grid.base.shape == grid.L.shape:
+            # A fixed map: what isn't on it was seen just now (a person, a box) and isn't map drift, so it keeps
+            # its whole margin, whatever the rover once drove over.
+            B = grid.base[:H * f, :W * f].reshape(H, f, W, f)
+            new = occ & ~(B > OCC).any(axis=(1, 3))
+            if new.any():
+                dn = cv2.distanceTransform((~new).astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
+                cost[dn < o.robot_radius] = np.inf
         # unknown cells far from anything seen are only used near the line to the goal (see plan): searching all
         # of the unmapped world is slow and pointless
         seen_d = cv2.distanceTransform(unknown.astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
@@ -448,6 +477,27 @@ class Planner:
             out.append(path[j])
             i = j
         return out
+
+    def path_cost(self, path, start_idx=0, near=None):
+        """What A* would say the path costs now: each cell's cost times the distance through it (inf if it crosses
+        an off-limits cell). near: the rover, whose own cells aren't counted (it's there, so it fits)."""
+        P = np.asarray(path, float)[start_idx:]
+        if len(P) < 2:
+            return 0.0
+        total = 0.0
+        for a, b in zip(P[:-1], P[1:]):
+            L = math.hypot(*(b - a))
+            n = max(1, int(L / (self.res * 0.5)))
+            Q = a + (b - a) * ((np.arange(n) + 0.5) / n)[:, None]
+            i = ((Q[:, 1] - self.y0) / self.res).astype(int)
+            j = ((Q[:, 0] - self.x0) / self.res).astype(int)
+            ok = (i >= 0) & (j >= 0) & (i < self.cost.shape[0]) & (j < self.cost.shape[1])
+            c = np.full(n, 1.0 + self.o.unknown_cost)
+            c[ok] = self.cost[i[ok], j[ok]]
+            if near is not None:
+                c[np.hypot(Q[:, 0] - near[0], Q[:, 1] - near[1]) <= self.o.robot_radius + self.res] = 1.0
+            total += float(c.sum()) * L / n
+        return total
 
     def blocked(self, path, start_idx=0, near=None):
         """True if the path now crosses a cell that's off limits (something new appeared on it), anywhere along
@@ -1119,12 +1169,12 @@ class NavCore:
         if self.located and self.front is not None and self.front < self.o.slow_dist:
             # really there, seen just now: where the rover once drove no longer counts as passable
             close = P[obst][lane & (Pb[:, 0] - self.o.rover_len / 2 < self.o.slow_dist)]
-            self.grid.been.reshape(-1)[self.grid.flat(close[:, :2])] = False
+            self.grid.unbeen(close[:, :2], self.o.robot_radius)  # the margin too, or paths would skim it
 
     def _better(self, path):
         """Switch to the new path? Only if the rover has come off the current one (0.35 m), or the new one is
-        clearly shorter than what's left of it: a new plan every second that's a cell to one side would move
-        the point it steers at, and the rover would weave from one to the next."""
+        clearly cheaper than what's left of it (A*'s cost: length, and closeness to obstacles): a new plan every
+        second that's a cell to one side would move the point it steers at, and the rover would weave."""
         x, y = self.pose[:2]
         P = np.asarray(self.path, float)[self.follow.idx:]
         if len(P) < 2:
@@ -1138,11 +1188,12 @@ class NavCore:
         k = int(np.argmin(dist))
         if dist[k] > 0.35:
             return True
-        seg = np.hypot(d[:, 0], d[:, 1])
-        left = dist[k] + (1 - u[k]) * seg[k] + seg[k + 1:].sum()
-        Q = np.asarray(path, float)
-        new = float(np.hypot(*np.diff(Q, axis=0).T).sum()) if len(Q) > 1 else 0.0
-        return new < left - max(0.5, 0.1 * left)
+        # what's left of it, from the rover's place on it, against the new one, both at today's costs: a path that
+        # now runs past something new costs more (the cost rises near obstacles), so it's dropped for one around
+        rest = [tuple(near[k])] + [tuple(p) for p in P[k + 1:]]
+        old = self.planner.path_cost(rest, 0, (x, y)) + dist[k]
+        new = self.planner.path_cost(path, 0, (x, y))
+        return not math.isfinite(old) or new < old - max(0.3, 0.1 * old)
 
     def decide(self, now):
         o = self.o
@@ -1171,6 +1222,9 @@ class NavCore:
                 return (0.0, 0.0)
         need = self.path is None or now - self.plan_t > o.plan_period
         forced = self.path is None
+        ahead = self.front if now - self.front_t < 1.0 else None
+        if ahead is not None and ahead < o.slow_dist and now - self.plan_t > 0.3:
+            need = True  # something in the way: look for a way round now, not at the next plan
         if not need and self.planner.cost is not None and \
                 self.planner.blocked(self.path, self.follow.idx, self.pose[:2]):
             need = forced = True
