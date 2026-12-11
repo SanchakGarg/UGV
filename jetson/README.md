@@ -247,9 +247,10 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
    into an occupancy grid (5 cm cells) that remembers what was seen and forgets what moved away. The camera's
    height above the floor is measured from the depth (19-20 cm on the test drives).
 3. **Which way.** A* on that grid at 10 cm, with everything within the rover's radius (30 cm) of an obstacle off
-   limits and cells near obstacles dearer, so it keeps to the middle of a corridor. Places it hasn't seen yet are
-   allowed at a higher cost, so it can head for a goal beyond what it has mapped (*Settings → navigation* can
-   forbid that).
+   limits and cells near obstacles dearer, so it keeps to the middle of a corridor. While mapping, places it hasn't
+   seen yet are allowed at a higher cost, so it can head for a goal beyond what it has mapped (*Settings →
+   navigation* can forbid that); on a fixed map they're off limits, so a gap in a wall drawn with holes isn't a
+   way out of the corridor and back in.
 4. **Drive.** Pure pursuit: aim at a point 0.5 m along the path, turn on the spot when that's more than 50° off to
    one side. There are no wheel encoders: only the camera's pose closes the loop.
 
@@ -310,6 +311,17 @@ A map is about 4 MB for the 75 m corridor (grid, about 170 keyframes, the path d
   in front of it and waited.) In a simulation dropping a 30 cm box on the corridor path 2 m ahead of the rover, at
   six points along the drive, it went round and arrived every time, its side at least 9 cm from anything; the
   previous version got stuck behind it in three of five.
+- **What's too close to see.** The OAK-D Lite's stereo measures nothing nearer than ~36 cm from the camera, and
+  the floor right in front is below the picture: a foot it drives up to vanishes from the depth about a hand's
+  width before the bumper reaches it. It used to take that for a clear way and push on, and each depth frame
+  erased the foot from the map too. Now what it saw clearly (5 cm beyond `depth_min`, in two depth frames running)
+  is remembered while it's too close to see, and counts in the check in front; it's forgotten once the camera
+  could see the place again and doesn't, or the rover stands there. The map's rays no longer clear what's known
+  to be an obstacle within that range. In a test approaching a 10 cm foot, the old code lost it at 37 cm and had
+  erased it from the map within a second of waiting in front of it; the new one stops and keeps it until it's
+  touching. Something that appears already that close (a foot stepped in front of it) is never seen at all:
+  turn on *depth close* (Settings → camera: extended disparity, down to ~20 cm; navigation then remembers less).
+  Something removed while too close to see keeps it waiting: drive it back a little.
 - **Kept short:** a frame is steered from as soon as the IMU has caught up with it (it no longer waits for its
   depth, which arrives later: only a new keyframe waits for that), only the newest frame is used if they queue
   up, and a new command goes to the board at once instead of at the next 20 Hz tick. Most of what's left is the

@@ -52,6 +52,8 @@ OPTIONS = dict(
                          # stays this far from obstacles (a tyre caught on corners with 2 cm)
     robot_height=0.30,   # obstacles higher than this (plus 10 cm) are passed under (tables)
     obst_min=0.06,       # higher than this above the floor is an obstacle
+    depth_min=0.40,      # m from the camera: nearer, the OAK's stereo measures nothing (~36 cm on an OAK-D Lite; with
+                         # "depth close" ~20 cm: the page sets 0.25 then). Nearer is remembered, not seen.
     cam_height=None,     # camera above the floor; None: found from the depth
     speed=0.35,          # drive command when going straight
     turn_speed=0.4,      # largest turn command: the page's turn speed (Drive panel), like the keys
@@ -70,7 +72,7 @@ OPTIONS = dict(
     goal_tol=0.25,       # arrived when this close
     stop_dist=0.40,      # stop if something is this close in front (from the front of the rover)
     slow_dist=1.0,       # slow down from here
-    unknown_cost=2.0,    # extra cost of a cell nobody has seen
+    unknown_cost=5.0,    # extra cost of a cell nobody has seen (while mapping; on a fixed map they're off limits)
     explore=True,        # may plan through cells nobody has seen (False: only over floor it has seen)
     map_hz=5.0,          # depth frames added to the map per second
     plan_period=1.0,
@@ -189,8 +191,11 @@ class Grid:
         i = np.floor((xy[:, 1] - self.y0) / self.res).astype(np.int64)
         return i * self.L.shape[1] + j
 
-    def integrate(self, cam_xy, ends, hits):
-        """Free along each ray from the camera to its end; occupied at each hit."""
+    def integrate(self, cam_xy, ends, hits, blind=0.0):
+        """Free along each ray from the camera to its end; occupied at each hit. Within `blind` m of the camera it
+        can't see (too close for the stereo, and the floor is below the picture): there a ray only clears cells
+        not already known to hold something, so a foot or a corner it drove up to isn't erased the moment it's
+        too close to see."""
         pts = np.vstack([ends, hits, cam_xy[None]]) if len(hits) else np.vstack([ends, cam_xy[None]])
         self.ensure(pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max())
         free = np.zeros(0, np.int64)
@@ -200,7 +205,12 @@ class Grid:
             ray = np.repeat(np.arange(len(ends)), n)
             k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
             frac = k / n[ray]
-            free = np.unique(self.flat(cam_xy + d[ray] * frac[:, None]))
+            cells = self.flat(cam_xy + d[ray] * frac[:, None])
+            if blind > 0:
+                near = (frac * np.linalg.norm(d, axis=1)[ray]) < blind
+                Lf = self.L.reshape(-1)
+                cells = cells[~near | (Lf[cells] <= OCC)]
+            free = np.unique(cells)
         hit = np.unique(self.flat(hits)) if len(hits) else np.zeros(0, np.int64)
         free = np.setdiff1d(free, hit, assume_unique=True)
         Lf = self.L.reshape(-1)
@@ -320,7 +330,9 @@ class Planner:
         dist = cv2.distanceTransform((~occ).astype(np.uint8) * 255, cv2.DIST_L2, 5) * o.plan_res
         cost = 1.0 + 6.0 * np.exp(-np.maximum(0.0, dist - o.robot_radius) / 0.25)
         unknown = ~free & ~occ
-        cost[unknown] += o.unknown_cost if o.explore else np.inf
+        # on a fixed map, unseen places are off limits: a gap in a wall drawn with holes isn't a way out of the
+        # corridor and back in
+        cost[unknown] += o.unknown_cost if o.explore and grid.base is None else np.inf
         cost[dist < o.robot_radius] = np.inf
         # Where the rover has driven, it fits: passable even inside the margin (a tight spot), and even where the
         # map now shows an obstacle (usually the map drifting over a second pass; a real one is caught by the
@@ -390,6 +402,8 @@ class Planner:
         if s is None:
             return None, "the rover is boxed in"
         if g is None:
+            if self.dist[gi, gj] >= self.o.robot_radius:
+                return None, "the goal is somewhere it hasn't seen floor (on a fixed map it only drives where it has)"
             return None, "the goal is inside an obstacle"
         # remote unknown: only in a band along the straight line to the goal, and around the goal
         ii, jj = np.mgrid[0:H, 0:W]
@@ -835,6 +849,8 @@ class NavCore:
         self.map_wall = -1e9
         self.front = None
         self.front_t = -1e9
+        self.near_obst = np.zeros((0, 3))  # obstacle points near the rover it saw but can't see now (map frame)
+        self.obst_keys = np.zeros(0, np.int64)  # the last depth frame's obstacle cells (5 cm), to confirm them
         self.lost_since = None
         self.track_mode, self.inliers = "", 0
         self.cmd = (0.0, 0.0)
@@ -1155,22 +1171,60 @@ class NavCore:
         floor_z = p_wc[2] - self.floor.h
         ends, hits, _, obst = scan(P, cols, p_wc, floor_z, self.o, (D.shape[1] + 3) // 4)
         if self.located:  # until then, it doesn't know where on the loaded map this goes
-            self.grid.integrate(p_wc[:2].copy(), ends, hits)
+            self.grid.integrate(p_wc[:2].copy(), ends, hits, self.o.depth_min)
             if self.fixed:
                 if self.relax_t is not None:
                     self.grid.relax(math.exp(-max(0.0, td - self.relax_t) / self.o.live_keep))
                 self.relax_t = td
         self.map_t = td
-        # anything right in front of the rover, from this frame alone
-        Pb = (P[obst] - self.p_wb) @ self.R_wb  # in the rover frame (x forward, y left)
+        # anything right in front of the rover: what this frame sees, and what it saw before that it can't see now
+        # (closer than the stereo measures, or below the picture). A foot it drove up to used to vanish from the
+        # depth at ~35 cm, and the rover took that for a clear way and pushed on into it.
+        Pn = self._near_obstacles(P[obst], R, p_wc, D.shape)
+        Pb = (Pn - self.p_wb) @ self.R_wb  # in the rover frame (x forward, y left)
         lane = (Pb[:, 0] > 0) & (np.abs(Pb[:, 1]) < self.o.rover_width / 2 + 0.07)
-        ahead = Pb[lane]
-        self.front = float(ahead[:, 0].min() - self.o.rover_len / 2) if len(ahead) else None
+        ahead = np.sort(Pb[lane, 0])
+        # the third nearest point, so one or two stray depth pixels don't stop it
+        self.front = float(ahead[min(2, len(ahead) - 1)] - self.o.rover_len / 2) if len(ahead) >= 3 else None
         self.front_t = td
         if self.located and self.front is not None and self.front < self.o.slow_dist:
             # really there, seen just now: where the rover once drove no longer counts as passable
-            close = P[obst][lane & (Pb[:, 0] - self.o.rover_len / 2 < self.o.slow_dist)]
+            close = Pn[lane & (Pb[:, 0] - self.o.rover_len / 2 < self.o.slow_dist)]
             self.grid.unbeen(close[:, :2], self.o.robot_radius)  # the margin too, or paths would skim it
+
+    def _near_obstacles(self, Pobs, R, p_wc, shape, keep=1.5, cell=0.03):
+        """This frame's obstacle points plus the remembered ones it can't see now, within `keep` m of the rover.
+        Remembered are only points seen where the stereo is sure (5 cm beyond depth_min) and in two depth frames
+        running: a speck at the edge of its range, remembered, would stop the rover for good. A remembered point
+        is dropped once the camera would surely see it (in the picture, that far) and doesn't (it moved away), or
+        once the rover stands on it (it isn't there)."""
+        sure_z = self.o.depth_min + 0.05
+        mem = self.near_obst
+        if len(mem):
+            Pc = (mem - p_wc) @ R  # in the camera, when the depth was taken
+            z = Pc[:, 2]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                u = self.K[0, 0] * Pc[:, 0] / z + self.K[0, 2]
+                v = self.K[1, 1] * Pc[:, 1] / z + self.K[1, 2]
+            seen = (z > sure_z) & (u >= 0) & (u < shape[1]) & (v >= 0) & (v < shape[0])
+            mem = mem[~seen]
+        Pobs = Pobs[np.hypot(Pobs[:, 0] - self.p_wb[0], Pobs[:, 1] - self.p_wb[1]) < keep]
+        key = np.floor(Pobs[:, :2] / 0.05).astype(np.int64) + (1 << 20)
+        again = np.zeros(len(Pobs), bool)
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                again |= np.isin((key[:, 0] + di) << 21 | (key[:, 1] + dj), self.obst_keys)
+        self.obst_keys = np.unique(key[:, 0] << 21 | key[:, 1])
+        sure = again & (((Pobs - p_wc) @ R)[:, 2] > sure_z)
+        P = np.vstack([mem, Pobs[sure]])
+        Pb = (P - self.p_wb) @ self.R_wb
+        under = (np.abs(Pb[:, 0]) < self.o.rover_len / 2) & (np.abs(Pb[:, 1]) < self.o.rover_width / 2)
+        P = P[(np.hypot(Pb[:, 0], Pb[:, 1]) < keep) & ~under]
+        if len(P):  # one point per few cm, so it doesn't grow
+            _, first = np.unique(np.floor(P / cell).astype(np.int64), axis=0, return_index=True)
+            P = P[first]
+        self.near_obst = P
+        return np.vstack([P, Pobs])
 
     def _better(self, path):
         """Switch to the new path? Only if the rover has come off the current one (0.35 m), or the new one is

@@ -1197,6 +1197,8 @@ class App:
             self.rec.outdir = os.path.expanduser(self.a.out)  # the recording in progress stays where it is
         if "nav_explore" in changed or "nav_turn" in changed:
             self.nav.set_options(explore=self.a.nav_explore, k_turn=self.a.nav_turn)
+        if "depth_close" in changed:  # the stereo sees nearer: less of what's in front has to be remembered
+            self.nav.set_options(depth_min=0.25 if self.a.depth_close else 0.40)
         self.settings_seq += 1
         saved = self.save()
         cam_changed = [k for k in CAMERA_KEYS if k in changed]
@@ -1535,7 +1537,8 @@ def main() -> None:
     live = Live(log)
     cam = make_camera(args, rec, log, live, enabled=not args.no_camera)
     nav = N.NavLink(log, args.cam_xyz, {"speed": args.speed, "explore": args.nav_explore, "k_turn": args.nav_turn,
-                                        "turn_speed": args.turn_speed}, maps=args.maps)
+                                        "turn_speed": args.turn_speed,
+                                        "depth_min": 0.25 if args.depth_close else 0.40}, maps=args.maps)
     cam.nav = drive.nav = nav
     app_state = App(args, rover, drive, cam, rec, log, live, nav)
 
